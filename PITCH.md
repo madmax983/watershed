@@ -6,7 +6,7 @@ act shows one failure and the check that sees it.
 
 | Act | What you see | Requirement |
 |---|---|---|
-| 1 Headwaters | The UI catalogue check finds an unstyled class. | M2 |
+| 1 Headwaters | The UI catalogue check finds an unstyled class. | none |
 | 2 The basin | A stranger is refused; the total converges; TCP with no dialable address stays alone. | R1, R2, R3 |
 | 3 Drought | A killed station's covered readings come back on the standby. | R7 |
 | 4 The estuary | The station page stays up with the origin down. | R5, R6 |
@@ -91,14 +91,41 @@ waiver is not a pass.
 
 These rows pass, but one part of the entry has no runtime check here.
 
-- 10: The EQP gate runs. Autumn's Ledger capture writes no plan record for
-  app statements (FINDINGS F-11), so `ridealong.ledger_capture_plan_record`
+### Substitutes
+
+The check of these rows does not exercise the Autumn feature. Each row is
+not a pass of the entry. Count it as a waiver. So 60 of the 62 rows check
+the Autumn feature, and 2 are substitutes.
+
+- 10: The check runs Watershed's own `EXPLAIN QUERY PLAN` gate. It calls no
+  Autumn Ledger API. Autumn's Ledger capture writes no plan record for app
+  statements (FINDINGS F-11), so `ridealong.ledger_capture_plan_record`
   skips.
 - 18: No 0-RTT is a TLS setting. The check reads the setting in the source
-  (`iroh.rs`). The wire cannot show it on one machine.
+  (`iroh.rs`). The wire cannot show it on one machine. The endpoint still
+  accepts 0-RTT from other clients (F-25).
+
+### Parts with no check
+
+- 1: `slo replay` needs five minutes of timestamps. The drill moves real
+  canary lines onto a 20-minute grid. The unmoved run exits 0, as documented.
+- 11: Only `IrohPeer` has a check. No Watershed code uses
+  `OptionalIrohPeer`.
+- 14: The named check removes only `allowed_peers` (entry 19). The relay
+  cases (an `http` relay that boot refuses, and the relay and lookup modes)
+  are in `iroh.doctor_reports_iroh_and_cluster_risks`.
+- 16: `transport="iroh"` and the seed format run on the basin. No check
+  forges a sender. `reason="sender"` is checked only as a metric that stays
+  at 0 (`iroh.basin_sender_counter_and_members`).
+- 17: The basin sets `allowed_peers`, and that replaces known-peer admission
+  (F-3). So the named check tests the allow list. Known-peer admission and
+  `accept_any_iroh_peer` are tested in `iroh.cluster_admission_and_shared_total`.
+- 20: The check calls over `iroh://` with a `wire_client!` base URL. No
+  named client uses `[http.client.base_urls]`.
 - 25: The n0 relay and n0 DNS need third-party hosts. R14 forbids them in a
   default run, so `iroh.n0_relay_and_dns` skips.
 - 33, 34: The Durable Object stage runs the generated bundle on Node with a
   small Workers shim, not in workerd (ADR-0004).
-- 1: `slo replay` needs five minutes of timestamps. The drill moves real
-  canary lines onto a 20-minute grid. The unmoved run exits 0, as documented.
+- 37: Only the 502 page is checked. No check makes the node answer 400, 500
+  or 501.
+- 53: Only `dev --ui` has a check. `--with-ui` has no check.

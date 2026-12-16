@@ -13,7 +13,9 @@ Kinds:
   changed.
 - **Note**: a fact a user needs to know. It is not a defect.
 
-Upstream issue drafts for the two bugs are in [`docs/upstream/`](docs/upstream/).
+Each Bug and Claim finding has an upstream issue draft in
+[`docs/upstream/`](docs/upstream/). The index there maps each finding to its
+draft. The drafts are not filed yet. Filing needs the maintainer's account.
 
 ## Summary
 
@@ -99,8 +101,13 @@ up to 90 s for a restarted station.
 
 ### F-5. TCP counts a push to an undialable address as sent
 On the TCP transport, pushes to an advertise address that nothing can dial
-go into `pushes_sent_total`. `pushes_unsendable_total` stays 0. Test:
-`crates/watershed-confluence/tests/nat_standin.rs`.
+go into `pushes_sent_total`. `pushes_unsendable_total` stays 0. Evidence is
+in the source: `send_signed` returns true when it builds a frame
+(`cluster/node.rs:539-551`), and the push loop counts each one as sent
+(`:416-424`). `pushes_unsendable` grows only for a frame that cannot be
+signed or framed (`:520-531`). The metric help says "handed to the cluster
+transport", so no counter shows the loss. No Watershed check reads the two
+counters yet. F-10 shows the one-member view that goes with it.
 
 ### F-6. A wire client base URL does not allow the peer
 An `iroh://` base URL in `wire_client!` does not authorize the peer. The peer
@@ -163,7 +170,10 @@ gives `http3 = warn` because `net.core.rmem_max` is 4194304, under 7500000.
 ### F-18. A plain `reqwest::Client::new()` panics in an Autumn app
 autumn-web turns on reqwest `rustls-no-provider` (`Cargo.toml:1270-1278`).
 reqwest then panics with "No rustls crypto provider is configured". Use
-`autumn_web::http::Client`. Test: `edge_publish.rs` regression.
+`autumn_web::http::Client`. The panic is in
+`reqwest-0.13.5/src/async_impl/client.rs:2502`. The publisher send tests in
+`crates/watershed-confluence/tests/edge_publish.rs` use
+`autumn_web::http::Client`. They guard the fix. No test shows the panic.
 
 ### F-19. The JavaScript host's 502 is plain text
 Entry 37 holds on the Rust node only (`autumn-edge/src/node.rs:476-528`). The
@@ -209,7 +219,7 @@ passes. Test: `iroh_cluster::config::an_invalid_env_relay_is_ignored`.
 
 ### F-28. Framework scripts need the `htmx` feature
 Without autumn-web's `htmx` feature, `/static/js/htmx.min.js` is 404
-(`app/framework_scripts.rs:16-27`). The changelog does not say so. The
+(`framework_scripts.rs:14-27`). The changelog does not say so. The
 workspace turns on `htmx`.
 
 ### F-29. `Fingerprinted` hashes only framework scripts in debug builds

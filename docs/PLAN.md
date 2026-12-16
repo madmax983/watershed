@@ -14,7 +14,7 @@ the 0.12.0 crate sources.
 | Does the cluster on iroh need `[cluster] secret`? | Yes. Frames stay HMAC-signed. | `config/realtime.rs` |
 | Does `wire_client!` work on `iroh://`? | Yes, from source. The wire client's base URL does not allow the peer. The caller must list the peer in `[iroh] allowed_peers`. No framework test covers it. | `http_client/client.rs` |
 | Can a station have no TCP listener? | Not exactly. `[server] unix_socket` replaces the TCP bind. | `http_server.rs` |
-| Is a refused stranger counted? | No. It is logged at warn, first and every 100th. | `iroh_transport.rs` |
+| Is a refused stranger counted? | No. With `allowed_peers` set, it is one DEBUG line. The warn line (first and every 100th) runs only on the known-peer path. See FINDINGS F-2. | `iroh.rs`, `iroh_transport.rs` |
 | Is `Observation` in the schema.org set? | No. `Place` is. | `schema_org/vocab.rs` |
 
 ## 2. Brainstorming
@@ -29,10 +29,11 @@ Goal: list ways to make each act visible, then pick.
 - One `Level` endpoint as the contract that the canary breaks.
 - The edge lane as an in-process comparison first, then the edge node.
 - A Unix socket as the station's only HTTP listener.
-- A journal of every state change, readable at `/api/events`.
+- A journal of every state change, readable at `/api/events`. Not built.
 - Coverage matrix in `PITCH.md`, parsed by a test in `basin`.
 
-Picked: all of them. Each one serves an act or a requirement.
+Picked: all of them except the journal. Each one serves an act or a
+requirement.
 
 ## 3. Reverse brainstorming
 
@@ -48,7 +49,7 @@ guard.
 | The model and the code drift. | Property tests run the same claim on the code. |
 | The demo claims a check that never ran. | The matrix test fails on a check name that has no result. |
 | A failed claim is hidden. | Each failed claim gets a `FINDINGS.md` entry. |
-| Build artefacts fill the disk. | `verify.sh` prints the target size. |
+| Build artefacts fill the disk. | Planned: `verify.sh` prints the target size. Not built. Check `df -h` by hand. |
 | Proofs cannot run on this machine. | CI runs Verus. The gap is written down. |
 | More than eight cluster members. | `River` refuses more than six stations. |
 
@@ -64,9 +65,9 @@ guard.
 - **Yellow (benefits).** Most spine APIs exist as the design assumed.
   `#[contract_checked]` fails the build on `skip_serializing`, which is the
   exact break of Act 6.
-- **Green (ideas).** Count refusals from the warn log in the drill. Use
-  the Unix socket as the stand-in for "no listener". Put the console, the
-  supervisor and the origin in one binary.
+- **Green (ideas).** Count refusals from the iroh debug log in the drill
+  (F-2). Use the Unix socket as the stand-in for "no listener". Put the
+  console, the supervisor and the origin in one binary.
 - **Blue (process).** Build order: M0, M1, M2, M3, M4, gate, M5, M6, M7.
   Each invariant: spec, proof, failing test, code, refactor. A milestone is
   done when `verify.sh` passes.
