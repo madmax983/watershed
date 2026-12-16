@@ -179,7 +179,7 @@ pub async fn station_note(
     let edge = edge(&state)?;
     let slug = StationSlug::new(slug)
         .map_err(|e| AutumnError::not_found_msg(format!("no such station: {e}")))?;
-    let path = watershed_estuary::station_path(slug.as_str());
+    let path = watershed_estuary::station_path(&slug);
     edge.add_note(slug, form.note)
         .map_err(|e| AutumnError::unprocessable_msg(e.to_string()))?;
     Ok(Redirect::to(&path))

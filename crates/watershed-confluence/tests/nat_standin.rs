@@ -31,6 +31,20 @@ fn total(s: &Station) -> u64 {
     s.basin().and_then(|b| b["total"].as_u64()).unwrap_or(0)
 }
 
+/// One unlabelled counter from the station's `/actuator/prometheus`.
+fn counter(s: &Station, name: &str) -> Option<u64> {
+    let (status, body) = s.request("GET", "/actuator/prometheus", None);
+    if status != 200 {
+        return None;
+    }
+    body.lines()
+        .filter(|l| !l.starts_with('#'))
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' ')?.trim().parse().ok())
+}
+
+const SENT: &str = "autumn_cluster_pushes_sent_total";
+const UNSENDABLE: &str = "autumn_cluster_pushes_unsendable_total";
+
 fn rain(s: &Station) {
     let (status, body) = s.request("POST", "/rain", Some(r#"{"mm":3}"#));
     assert_eq!(status, 200, "{body}");
@@ -88,11 +102,22 @@ fn on_tcp_an_undialable_station_stays_alone() {
         total(&open) == 2
     });
     // The hidden station keeps sending, but nothing comes back.
+    let sent_before = counter(&open, SENT).expect("open reports pushes sent");
     holds_for(
         "the hidden station alone, missing open's reading",
         WINDOW,
         || members(&hidden) == 1 && total(&hidden) == 1,
     );
+    // F-5: open's only peer is the hidden station at its dead address. Each
+    // push to it counts as sent, and none counts as unsendable, though the
+    // hidden station heard none of them.
+    let sent_after = counter(&open, SENT).expect("open reports pushes sent");
+    assert!(
+        sent_after > sent_before,
+        "open counts its pushes to the dead address as sent: {sent_before} -> {sent_after}"
+    );
+    assert_eq!(counter(&open, UNSENDABLE), Some(0), "no push is unsendable");
+    assert_eq!(members(&hidden), 1, "and still none arrived");
 }
 
 #[test]

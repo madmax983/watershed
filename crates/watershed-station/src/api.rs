@@ -3,7 +3,7 @@
 //! `Level` is the contract that Act 6 breaks: the `canary` feature stops the
 //! station from sending `stage_cm`.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use autumn_web::cluster::ClusterHandle;
@@ -73,10 +73,56 @@ pub struct BasinView {
 /// Where a station sends its discharge.
 #[derive(Debug, Clone, Default)]
 pub struct Wiring {
-    /// `iroh://<id>@<ip:port>` of the downstream station. `None` at the mouth.
-    pub downstream: Option<String>,
+    /// `iroh://<id>@<ip:port>` of the process that serves the downstream
+    /// station. `None` at the mouth. The confluence moves it after a
+    /// takeover and after a giveback.
+    downstream: Arc<RwLock<Option<String>>>,
+    /// The confluence's endpoint id. Only that peer can move `downstream`.
+    confluence: Option<String>,
     /// One report at a time, so reports cannot arrive out of order.
-    pub send_lock: Arc<tokio::sync::Mutex<()>>,
+    send_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Wiring {
+    /// Wiring that sends to `downstream` and takes changes from the peer
+    /// `confluence` only.
+    #[must_use]
+    pub fn new(downstream: Option<String>, confluence: Option<String>) -> Self {
+        Self {
+            downstream: Arc::new(RwLock::new(downstream)),
+            confluence,
+            send_lock: Arc::default(),
+        }
+    }
+
+    /// The downstream URL now.
+    #[must_use]
+    pub fn downstream(&self) -> Option<String> {
+        self.downstream
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_downstream(&self, url: String) {
+        *self
+            .downstream
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(url);
+    }
+
+    /// Whether the peer with endpoint id `peer` can move the downstream.
+    #[must_use]
+    pub fn may_rewire(&self, peer: &str) -> bool {
+        self.confluence.as_deref() == Some(peer)
+    }
+}
+
+/// A station's downstream: the process that its discharge goes to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, WireShape)]
+pub struct Downstream {
+    /// `iroh://<id>@<ip:port>` of that process.
+    pub url: String,
 }
 
 fn now_ms() -> u64 {
@@ -178,13 +224,15 @@ fn send_downstream(state: &AppState) {
     let Some(wiring) = state.extension::<Wiring>() else {
         return;
     };
-    let Some(url) = wiring.downstream.clone() else {
-        return;
-    };
-    let client = DownstreamClient::new(url, Client::from_state(state));
+    let http = Client::from_state(state);
     let state = state.clone();
     tokio::spawn(async move {
         let _turn = wiring.send_lock.lock().await;
+        // Read the URL in turn: a send after a rewire goes to the new one.
+        let Some(url) = wiring.downstream() else {
+            return;
+        };
+        let client = DownstreamClient::new(url, http);
         let Some(level) = state.extension::<StationCore>().and_then(|c| c.level()) else {
             return;
         };
@@ -273,6 +321,43 @@ pub async fn basin(State(state): State<AppState>) -> AutumnResult<Json<BasinView
         readings: core.readings(),
         members,
     }))
+}
+
+/// Move this station's downstream, then send the current level there.
+///
+/// Only the confluence can call this. After a takeover it points each
+/// upstream station at the successor; after a giveback, back at the
+/// station's own process.
+///
+/// # Errors
+///
+/// 403 if the caller is not the confluence (over the Unix socket too);
+/// 400 if the URL is not an `iroh://` URL.
+#[endpoint(service = "station")]
+#[put("/wiring/downstream")]
+#[public]
+pub async fn rewire(
+    peer: IrohPeer,
+    State(state): State<AppState>,
+    Json(target): Json<Downstream>,
+) -> AutumnResult<Json<Downstream>> {
+    let wiring = state
+        .extension::<Wiring>()
+        .ok_or_else(|| AutumnError::service_unavailable_msg("the wiring is not installed"))?;
+    if !wiring.may_rewire(&peer.endpoint_id.to_string()) {
+        return Err(AutumnError::forbidden_msg(
+            "only the confluence can move a station's downstream",
+        ));
+    }
+    if !target.url.starts_with("iroh://") {
+        return Err(AutumnError::bad_request_msg(
+            "a downstream must be an iroh:// URL",
+        ));
+    }
+    wiring.set_downstream(target.url.clone());
+    tracing::info!(downstream = %target.url, "station: the downstream moved");
+    send_downstream(&state);
+    Ok(Json(target))
 }
 
 /// The endpoint id of the iroh peer that called. Over TCP this is 403.

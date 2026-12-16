@@ -21,8 +21,8 @@ pub fn station_key(slug: &basin::ids::StationSlug) -> String {
 
 /// The path of a station page.
 #[must_use]
-pub fn station_path(slug: &str) -> String {
-    format!("/s/{slug}")
+pub fn station_path(slug: &basin::ids::StationSlug) -> String {
+    format!("/s/{}", slug.as_str())
 }
 
 /// Every route the capsule serves.

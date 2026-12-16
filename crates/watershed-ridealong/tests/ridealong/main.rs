@@ -5,7 +5,7 @@
 //! (62). `zero_routes` checks a "Changed" item. `house` checks the start
 //! helper itself.
 
-#![allow(clippy::expect_used, reason = "test helpers")]
+#![allow(clippy::expect_used, clippy::panic, reason = "test helpers")]
 
 mod common;
 mod devtools;

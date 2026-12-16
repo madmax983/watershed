@@ -1,6 +1,6 @@
 //! Helpers for the preview tests: the static dir, raw HTTP and polling.
 
-#![allow(dead_code, clippy::expect_used, reason = "test helpers")]
+#![allow(dead_code, clippy::expect_used, clippy::panic, reason = "test helpers")]
 
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};

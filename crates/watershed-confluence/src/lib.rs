@@ -8,6 +8,7 @@ pub mod console;
 pub mod drought;
 pub mod edge;
 pub mod gauges;
+pub mod named;
 pub mod overlay;
 pub mod plan;
 pub mod river_sketches;
@@ -33,7 +34,8 @@ pub enum AppError {
 }
 
 /// The confluence config: Autumn's usual layers through an
-/// [`OverlayEnv`], with CORS off in every profile.
+/// [`OverlayEnv`], with CORS off in every profile and the plan's
+/// `[http.client.base_urls]` ([`named`]).
 ///
 /// The `dev` profile allows each origin (`*`). Then any web page could read
 /// the console API. The console and the edge pages need no cross-origin
@@ -41,6 +43,7 @@ pub enum AppError {
 #[derive(Debug, Clone, Default)]
 pub struct ConfluenceLoader {
     inner: OverlayLoader,
+    base_urls: std::collections::BTreeMap<String, String>,
 }
 
 impl ConfluenceLoader {
@@ -49,7 +52,15 @@ impl ConfluenceLoader {
     pub const fn new(env: OverlayEnv) -> Self {
         Self {
             inner: OverlayLoader::new(env),
+            base_urls: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Add these aliases to `[http.client.base_urls]`.
+    #[must_use]
+    pub fn with_base_urls(mut self, urls: std::collections::BTreeMap<String, String>) -> Self {
+        self.base_urls = urls;
+        self
     }
 }
 
@@ -57,6 +68,7 @@ impl ConfigLoader for ConfluenceLoader {
     async fn load(&self) -> Result<AutumnConfig, ConfigError> {
         let mut config = self.inner.load().await?;
         config.cors.allowed_origins.clear();
+        named::add_base_urls(&mut config, &self.base_urls);
         Ok(config)
     }
 }
@@ -105,7 +117,9 @@ pub fn write_static_files() -> std::io::Result<std::path::PathBuf> {
 pub fn app(supervisor: Arc<Supervisor>, edge: &edge::Edge) -> Result<AppBuilder, AppError> {
     let plan = supervisor.plan().clone();
     let me = plan.member("confluence").ok_or(AppError::NoConfluence)?;
-    let loader = ConfluenceLoader::new(OverlayEnv::new(plan.env_for(me)));
+    let loader =
+        ConfluenceLoader::new(OverlayEnv::new(plan.env_for(me))).with_base_urls(plan.base_urls());
+    let link = Arc::clone(&supervisor);
     let console = Console::new(supervisor, basin::river::River::watershed());
     let app = edge::mount(autumn_web::app(), edge);
     Ok(app
@@ -126,6 +140,7 @@ pub fn app(supervisor: Arc<Supervisor>, edge: &edge::Edge) -> Result<AppBuilder,
             drought::console_takeover,
             drought::console_giveback,
             drought::api_coverage,
+            named::api_whoami,
             river_sketches::api_sketches,
             river_sketches::api_sketch_readings,
             river_sketches::console_sketches
@@ -134,9 +149,13 @@ pub fn app(supervisor: Arc<Supervisor>, edge: &edge::Edge) -> Result<AppBuilder,
             state.insert_extension(console);
             state.insert_extension(drought::Drought::default());
         })
-        .on_startup(|state| async move {
-            tokio::spawn(console::poll_forever(state));
-            Ok(())
+        .on_startup(move |state| {
+            // The supervisor calls stations through this app's iroh endpoint.
+            link.link(state.clone());
+            async move {
+                tokio::spawn(console::poll_forever(state));
+                Ok(())
+            }
         })
         .on_startup(|state| async move {
             tokio::spawn(edge::refresh_forever(state));

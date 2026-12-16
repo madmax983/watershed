@@ -191,12 +191,6 @@ impl ReadingStore {
         &self.slug
     }
 
-    /// The default fleet.
-    #[must_use]
-    pub const fn readings_fleet(&self) -> &DatabaseFleet {
-        &self.readings
-    }
-
     /// The hydro fleet.
     #[must_use]
     pub const fn hydro_fleet(&self) -> &DatabaseFleet<HydroEngine> {

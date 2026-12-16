@@ -34,6 +34,41 @@ fn answers(socket: &std::path::Path) -> bool {
     unix_request(socket, "GET", "/basin", None).0 == 200
 }
 
+/// The discharge of the process behind `socket`, from `/level`.
+fn discharge(socket: &std::path::Path) -> Option<u64> {
+    let (status, body) = unix_request(socket, "GET", "/level", None);
+    if status != 200 {
+        return None;
+    }
+    serde_json::from_str::<Value>(&body).ok()?["discharge_lps"].as_u64()
+}
+
+/// Rain `mm` on the station behind `socket`. Returns its new discharge.
+fn rain(socket: &std::path::Path, mm: u32) -> Option<u64> {
+    let body = format!(r#"{{"mm":{mm}}}"#);
+    let (status, body) = unix_request(socket, "POST", "/rain", Some(&body));
+    if status != 200 {
+        return None;
+    }
+    serde_json::from_str::<Value>(&body).ok()?["discharge_lps"].as_u64()
+}
+
+/// Rain on both headwaters above cedar, then check that `below` carries
+/// their sum: it has heard both reports since the rain. Re-rain on each
+/// poll, because a report that fails is sent again only with the next
+/// reading.
+fn flow_reaches(
+    alder: &std::path::Path,
+    birch: &std::path::Path,
+    mm: u32,
+    below: &std::path::Path,
+) -> bool {
+    let (Some(a), Some(b)) = (rain(alder, mm), rain(birch, 1)) else {
+        return false;
+    };
+    discharge(below) == Some(a + b)
+}
+
 fn store_open(socket: &std::path::Path) -> bool {
     let (status, body) = unix_request(socket, "GET", "/coverage", None);
     status == 200 && body.contains("\"ready\":true")
@@ -55,13 +90,6 @@ fn a_takeover_is_safe_to_refuse_and_a_giveback_safe_to_abandon() {
     basin.wait_for("the headwater stores", DEADLINE, |_| {
         store_open(&alder) && store_open(&birch)
     });
-
-    // A mid station gets its inflow at its own endpoint, so the console
-    // refuses it, and kills nothing.
-    let (status, body) = basin.post("/console/stations/cedar/takeover", None);
-    assert_eq!(status, 409, "{body}");
-    assert!(body.contains("headwater"), "{body}");
-    assert!(answers(&cedar), "a refused takeover kills nothing");
 
     let (status, page) = basin.post("/console/stations/alder/takeover", None);
     assert_eq!(status, 200, "{page}");
@@ -116,4 +144,53 @@ fn a_takeover_is_safe_to_refuse_and_a_giveback_safe_to_abandon() {
             && state(b, "alder") == "flowing"
     });
     assert!(answers(&birch) && answers(&cedar));
+}
+
+/// R7: the console can take over any station. Here cedar, which has two
+/// stations upstream. The supervisor points alder and birch at the
+/// standby, so the successor gets their flow; after the giveback it points
+/// them back at cedar's own process.
+#[test]
+fn a_mid_station_takeover_carries_the_upstream_flow() {
+    let basin = Basin::start();
+    basin.wait_for("six flowing stations", DEADLINE, |b| {
+        STATIONS.iter().all(|s| state(b, s) == "flowing")
+    });
+    let (alder, birch, cedar, standby) = (
+        basin.socket("alder"),
+        basin.socket("birch"),
+        basin.socket("cedar"),
+        basin.socket("standby"),
+    );
+    basin.wait_for("the stores above and at cedar", DEADLINE, |_| {
+        store_open(&alder) && store_open(&birch) && store_open(&cedar)
+    });
+    basin.wait_for("cedar to hear alder and birch", DEADLINE, |_| {
+        flow_reaches(&alder, &birch, 2, &cedar)
+    });
+
+    let (status, page) = basin.post("/console/stations/cedar/takeover", None);
+    assert_eq!(status, 200, "{page}");
+    assert!(!answers(&cedar), "cedar is dead");
+    assert_eq!(ledger(&basin, "cedar")["served_by"], "standby");
+    basin.wait_for("the successor to hear alder and birch", DEADLINE, |_| {
+        flow_reaches(&alder, &birch, 7, &standby)
+    });
+    basin.wait_for("cedar to flow from the standby", DEADLINE, |b| {
+        state(b, "cedar") == "flowing"
+    });
+
+    // The standby stops gracefully, which can outlast the client's read
+    // timeout; the giveback ends anyway.
+    basin.hang_up_when("POST", "/console/stations/cedar/giveback", || {
+        !answers(&standby)
+    });
+    basin.wait_for("cedar to serve itself again", DEADLINE, |b| {
+        ledger(b, "cedar")["served_by"] == "cedar" && store_open(&cedar) && answers(&standby)
+    });
+    basin.wait_for(
+        "the restored cedar to hear alder and birch",
+        DEADLINE,
+        |_| flow_reaches(&alder, &birch, 11, &cedar),
+    );
 }

@@ -37,3 +37,18 @@ fn the_app_builds_for_a_plan_with_a_confluence() {
         watershed_confluence::app(supervisor, &watershed_confluence::edge::Edge::default());
     assert!(built.is_ok());
 }
+
+#[tokio::test]
+async fn the_plan_aliases_go_into_http_client_base_urls() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plan = Plan::create(dir.path(), &basin::river::River::watershed()).expect("plan");
+    let config = ConfluenceLoader::new(dev())
+        .with_base_urls(plan.base_urls())
+        .load()
+        .await
+        .expect("config");
+    let urls = &config.http.client.base_urls;
+    let alder = plan.member("alder").expect("alder");
+    assert_eq!(urls.get("alder"), Some(&plan.iroh_url(alder)));
+    assert_eq!(urls.len(), 7, "six stations and the standby: {urls:?}");
+}

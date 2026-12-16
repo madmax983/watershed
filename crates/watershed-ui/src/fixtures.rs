@@ -13,21 +13,29 @@ use crate::views::{
     CoverageRow, GaugeView, MapView, ReadingView, Safety, StandbyView, StationCoverage, StationView,
 };
 
+/// The slugs that the fixtures use.
+const CEDAR: &str = "cedar";
+const ALDER: &str = "alder";
+
+// A bad fixture slug does not compile.
+const _: () = assert!(basin::ids::is_valid(CEDAR) && basin::ids::is_valid(ALDER));
+
 fn slug(s: &str) -> StationSlug {
-    // The fixture slugs are fixed and valid; the view tests use them.
-    StationSlug::new(s).unwrap_or_else(|_| unreachable!("fixed fixture slug"))
+    // The const assertion above makes the fallback dead code; it keeps the
+    // fixtures free of a panic.
+    StationSlug::new(s).unwrap_or_else(|_| River::watershed().mouth().clone())
 }
 
 /// A station with a reading in each safety state.
 #[must_use]
 pub fn sample_station() -> StationView {
     StationView {
-        slug: slug("cedar"),
+        slug: slug(CEDAR),
         name: "Cedar".into(),
         latitude: 51.507,
         longitude: -0.128,
         latest: Some(GaugeView {
-            slug: slug("cedar"),
+            slug: slug(CEDAR),
             name: "Cedar".into(),
             stage_cm: 84,
             discharge_lps: 1280,
@@ -94,7 +102,7 @@ fn row(id: &str, at: &str, stage_cm: u32, coverage: Option<Coverage>) -> Coverag
 pub fn sample_coverage() -> Vec<StationCoverage> {
     vec![
         StationCoverage {
-            slug: slug("cedar"),
+            slug: slug(CEDAR),
             served_by: Some("standby".into()),
             ready: true,
             rows: vec![
@@ -108,7 +116,7 @@ pub fn sample_coverage() -> Vec<StationCoverage> {
             broken: 0,
         },
         StationCoverage {
-            slug: slug("alder"),
+            slug: slug(ALDER),
             served_by: None,
             ready: true,
             rows: vec![row("a1-0", "12:00:01", 40, Some(Coverage::Covered))],

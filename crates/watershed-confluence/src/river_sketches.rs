@@ -72,7 +72,9 @@ fn client(state: &AppState, plan: &Plan, member: &Member) -> SketchClient {
 
 /// The process that serves `station` now: the standby after a takeover.
 fn serving<'p>(plan: &'p Plan, console: &Console, station: &'p Member) -> &'p Member {
-    plan.member(&console.supervisor.served_by(&station.name))
+    station
+        .slug()
+        .and_then(|slug| plan.member(&console.supervisor.served_by(slug)))
         .unwrap_or(station)
 }
 
@@ -139,11 +141,12 @@ pub struct StationBatch {
 ///
 /// # Errors
 ///
-/// 404 for an unknown station; 502 if the station does not answer or
-/// refuses the batch.
+/// 403 from another origin; 404 for an unknown station; 502 if the station
+/// does not answer or refuses the batch.
 #[post("/api/sketches/readings")]
 #[public]
 pub async fn api_sketch_readings(
+    _from: crate::console::OwnOrigin,
     State(state): State<AppState>,
     Json(batch): Json<StationBatch>,
 ) -> AutumnResult<Json<BatchReceipt>> {

@@ -84,8 +84,9 @@ pub async fn poll_once(state: &AppState) {
         let state = state.clone();
         let plan = plan.clone();
         // After a takeover the standby serves the station (Act 3).
-        let serving = plan
-            .member(&console.supervisor.served_by(&member.name))
+        let serving = member
+            .slug()
+            .and_then(|slug| plan.member(&console.supervisor.served_by(slug)))
             .cloned()
             .unwrap_or_else(|| member.clone());
         tasks.spawn(async move {
@@ -166,7 +167,7 @@ fn standby_view(console: &Console) -> StandbyView {
         .river
         .topo_order()
         .iter()
-        .find(|slug| console.supervisor.served_by(slug.as_str()) == "standby")
+        .find(|slug| console.supervisor.served_by(slug) == "standby")
         .cloned();
     StandbyView { members, serving }
 }
@@ -291,7 +292,7 @@ pub async fn console_rain(_from: OwnOrigin, State(state): State<AppState>) -> Au
     let console = console(&state)?;
     let plan = console.plan().clone();
     for slug in console.river.headwaters() {
-        if let Some(member) = plan.member(&console.supervisor.served_by(slug.as_str())) {
+        if let Some(member) = plan.member(&console.supervisor.served_by(slug)) {
             let sent = within(gauges::send_rain(client(&state, &plan, member), RAIN_MM)).await;
             if sent.is_none() {
                 tracing::warn!(

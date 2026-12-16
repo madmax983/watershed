@@ -4,11 +4,16 @@
 
 use std::collections::BTreeSet;
 
+use basin::ids::StationSlug;
 use basin::river::River;
 use watershed_confluence::plan::{MemberKind, Plan};
 
 fn plan(dir: &std::path::Path) -> Plan {
     Plan::create(dir, &River::watershed()).expect("plan")
+}
+
+fn slug(s: &str) -> StationSlug {
+    StationSlug::new(s).expect("slug")
 }
 
 fn env<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -271,7 +276,9 @@ fn a_successor_serves_the_station_from_the_standby_volume() {
     let plan = plan(dir.path());
     let birch = plan.member("birch").expect("birch");
     let standby = plan.member("standby").expect("standby");
-    let vars = plan.successor_env("birch").expect("birch is a station");
+    let vars = plan
+        .successor_env(&slug("birch"))
+        .expect("birch is a station");
     let own = plan.env_for(birch);
     assert_eq!(env(&vars, "WATERSHED_ROLE"), Some("station"));
     assert_eq!(env(&vars, "WATERSHED_SLUG"), Some("birch"));
@@ -310,7 +317,63 @@ fn a_successor_serves_the_station_from_the_standby_volume() {
 fn only_a_station_has_a_successor() {
     let dir = tempfile::tempdir().expect("tempdir");
     let plan = plan(dir.path());
-    assert!(plan.successor_env("standby").is_none());
-    assert!(plan.successor_env("confluence").is_none());
-    assert!(plan.successor_env("nowhere").is_none());
+    assert!(plan.successor_env(&slug("standby")).is_none());
+    assert!(plan.successor_env(&slug("confluence")).is_none());
+    assert!(plan.successor_env(&slug("nowhere")).is_none());
+}
+
+/// Each station and the standby know the confluence: only it can move a
+/// station's downstream (after a takeover or a giveback).
+#[test]
+fn stations_and_the_standby_take_wiring_from_the_confluence_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    let confluence = plan.member("confluence").expect("confluence");
+    for name in ["alder", "cedar", "fen", "standby"] {
+        let vars = plan.env_for(plan.member(name).expect("member"));
+        assert_eq!(
+            env(&vars, "WATERSHED_CONFLUENCE"),
+            Some(confluence.id.as_str()),
+            "{name}"
+        );
+    }
+    let vars = plan.successor_env(&slug("cedar")).expect("cedar");
+    assert_eq!(
+        env(&vars, "WATERSHED_CONFLUENCE"),
+        Some(confluence.id.as_str())
+    );
+    assert_eq!(
+        env(&plan.env_for(plan.stranger()), "WATERSHED_CONFLUENCE"),
+        None
+    );
+}
+
+#[test]
+fn the_plan_knows_who_flows_into_whom() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    assert_eq!(
+        plan.upstream_of(&slug("cedar")),
+        [slug("alder"), slug("birch")]
+    );
+    assert!(plan.upstream_of(&slug("alder")).is_empty(), "a headwater");
+    assert_eq!(plan.downstream_of(&slug("alder")), Some(&slug("cedar")));
+    assert_eq!(plan.downstream_of(&slug("fen")), None, "the mouth");
+}
+
+/// `[http.client.base_urls]` of the confluence: one alias per process
+/// that serves the app, each an `iroh://` URL. The stranger is not there.
+#[test]
+fn base_urls_name_each_process_that_serves_the_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    let urls = plan.base_urls();
+    let names: BTreeSet<&str> = urls.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["alder", "birch", "cedar", "dunlin", "elm", "fen", "standby"])
+    );
+    let cedar = plan.member("cedar").expect("cedar");
+    assert_eq!(urls.get("cedar"), Some(&plan.iroh_url(cedar)));
+    assert!(!urls.values().any(|u| u.contains(&plan.stranger().id)));
 }

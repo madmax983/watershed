@@ -1,6 +1,6 @@
 //! Act 1 checks: every fixture passes `autumn_ui::check`, and the check sees
 //! the deliberate failure.
-#![allow(clippy::expect_used, reason = "test helpers")]
+#![allow(clippy::expect_used, clippy::panic, reason = "test helpers")]
 
 #[path = "fixtures/seeded.rs"]
 mod seeded;

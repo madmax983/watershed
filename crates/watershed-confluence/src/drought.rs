@@ -18,7 +18,7 @@ use serde::Serialize;
 use watershed_station::api::coverage_endpoint;
 use watershed_ui::{CoverageRow, StationCoverage, coverage_panel};
 
-use crate::console::{Console, RAIN_MM};
+use crate::console::{Console, OwnOrigin, RAIN_MM};
 use crate::gauges::{self, CALL_TIMEOUT, StationClient, now_ms};
 use crate::plan::Plan;
 
@@ -272,7 +272,7 @@ fn console(state: &AppState) -> AutumnResult<Arc<Console>> {
 fn serving_member<'p>(
     plan: &'p Plan,
     console: &Console,
-    slug: &str,
+    slug: &StationSlug,
 ) -> Option<&'p crate::plan::Member> {
     plan.member(&console.supervisor.served_by(slug))
 }
@@ -294,7 +294,7 @@ pub async fn poll_coverage(state: &AppState) {
             continue;
         };
         let generation = statuses.get(&slug).map(gauges::StationStatus::generation);
-        let Some(member) = serving_member(&plan, &console, slug.as_str()).cloned() else {
+        let Some(member) = serving_member(&plan, &console, &slug).cloned() else {
             continue;
         };
         let url = plan.iroh_url(&member);
@@ -368,7 +368,7 @@ fn panel_view(console: &Console, drought: &Drought) -> Vec<StationCoverage> {
         .topo_order()
         .iter()
         .map(|slug| {
-            let by = console.supervisor.served_by(slug.as_str());
+            let by = console.supervisor.served_by(slug);
             let served_by = (by != slug.as_str()).then_some(by);
             let ledger = ledgers.get(slug).cloned().unwrap_or_default();
             station_coverage(slug.clone(), served_by, &ledger)
@@ -403,16 +403,19 @@ pub async fn console_coverage(State(state): State<AppState>) -> AutumnResult<Mar
 ///
 /// # Errors
 ///
-/// 503 before the console is installed.
+/// 403 from another origin; 503 before the console is installed.
 #[post("/console/flood")]
 #[public]
-pub async fn console_flood(State(state): State<AppState>) -> AutumnResult<Markup> {
+pub async fn console_flood(
+    _from: OwnOrigin,
+    State(state): State<AppState>,
+) -> AutumnResult<Markup> {
     let console = console(&state)?;
     let drought = drought(&state)?;
     let plan = console.supervisor.plan().clone();
     for _ in 0..FLOOD_BURSTS {
         for slug in console.river.headwaters() {
-            let Some(member) = serving_member(&plan, &console, slug.as_str()) else {
+            let Some(member) = serving_member(&plan, &console, slug) else {
                 continue;
             };
             let client = StationClient::new(plan.iroh_url(member), Client::from_state(&state));
@@ -451,8 +454,8 @@ async fn handover(console: Arc<Console>, station: StationSlug, op: Handover) -> 
     tokio::spawn(async move {
         let sup = &console.supervisor;
         match op {
-            Handover::Takeover => sup.takeover(station.as_str()).await,
-            Handover::Giveback => sup.giveback(station.as_str()).await,
+            Handover::Takeover => sup.takeover(&station).await,
+            Handover::Giveback => sup.giveback(&station).await,
         }
         .map_err(conflict)?;
         let now = now_ms();
@@ -472,11 +475,12 @@ async fn handover(console: Arc<Console>, station: StationSlug, op: Handover) -> 
 ///
 /// # Errors
 ///
-/// 404 for an unknown station; 409 if the supervisor refuses. A refused
-/// takeover kills nothing.
+/// 403 from another origin; 404 for an unknown station; 409 if the
+/// supervisor refuses. A refused takeover kills nothing.
 #[post("/console/stations/{slug}/takeover")]
 #[public]
 pub async fn console_takeover(
+    _from: OwnOrigin,
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> AutumnResult<Markup> {
@@ -491,10 +495,12 @@ pub async fn console_takeover(
 ///
 /// # Errors
 ///
-/// 404 for an unknown station; 409 if the supervisor refuses.
+/// 403 from another origin; 404 for an unknown station; 409 if the
+/// supervisor refuses.
 #[post("/console/stations/{slug}/giveback")]
 #[public]
 pub async fn console_giveback(
+    _from: OwnOrigin,
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> AutumnResult<Markup> {
@@ -545,7 +551,7 @@ pub async fn api_coverage(
                 (
                     slug.as_str().to_owned(),
                     StationReport {
-                        served_by: console.supervisor.served_by(slug.as_str()),
+                        served_by: console.supervisor.served_by(&slug),
                         ledger,
                         lost,
                         broken,

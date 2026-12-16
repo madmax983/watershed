@@ -97,3 +97,11 @@ fn a_relative_hydro_root_is_refused() {
         Err(SettingsError::HydroRoot("data/hydro".into()))
     );
 }
+
+#[test]
+fn the_confluence_id_is_read_when_set() {
+    let s = read(&[("WATERSHED_SLUG", "alder"), ("WATERSHED_CONFLUENCE", "abc")]).expect("valid");
+    assert_eq!(s.confluence.as_deref(), Some("abc"));
+    let s = read(&[("WATERSHED_SLUG", "alder"), ("WATERSHED_CONFLUENCE", "")]).expect("valid");
+    assert_eq!(s.confluence, None, "empty means no peer may rewire");
+}

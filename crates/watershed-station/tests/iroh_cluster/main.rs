@@ -3,10 +3,11 @@
 //!
 //! One test binary: each test binary that links Autumn is large.
 
-#![allow(dead_code, clippy::expect_used, reason = "tests")]
+#![allow(dead_code, clippy::expect_used, clippy::panic, reason = "tests")]
 
 mod admission;
 mod config;
 mod gateway;
 mod key;
+mod rewire;
 mod support;

@@ -68,6 +68,10 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "warn"
+# No panic in production code: a fault is a typed error. Tests may allow
+# these locally.
+unreachable = "warn"
+panic = "warn"
 
 # Test binaries link Autumn. Full debug info makes each one near 1 GB.
 [profile.dev]

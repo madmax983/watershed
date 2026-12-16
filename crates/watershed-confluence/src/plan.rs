@@ -4,6 +4,7 @@
 //! endpoint id. The relay and address lookup stay off. Nothing in the plan
 //! names a third-party host.
 
+use std::collections::BTreeMap;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +60,17 @@ pub struct Member {
     pub udp_port: u16,
 }
 
+impl Member {
+    /// The station slug, if this process is a station.
+    #[must_use]
+    pub const fn slug(&self) -> Option<&StationSlug> {
+        match &self.kind {
+            MemberKind::Station(slug) => Some(slug),
+            _ => None,
+        }
+    }
+}
+
 /// A plan error.
 #[derive(Debug, Error)]
 pub enum PlanError {
@@ -83,7 +95,8 @@ pub struct Plan {
     members: Vec<Member>,
     stranger: Member,
     operator: Member,
-    downstream: Vec<(String, String)>,
+    /// Each station and the station it sends its flow to.
+    downstream: Vec<(StationSlug, StationSlug)>,
 }
 
 fn key_id(path: &Path) -> Result<String, PlanError> {
@@ -150,11 +163,7 @@ impl Plan {
         let downstream = river
             .stations()
             .iter()
-            .filter_map(|s| {
-                s.downstream
-                    .as_ref()
-                    .map(|d| (s.slug.as_str().to_owned(), d.as_str().to_owned()))
-            })
+            .filter_map(|s| s.downstream.as_ref().map(|d| (s.slug.clone(), d.clone())))
             .collect();
         Ok(Self {
             secret: cluster_secret(&keys.join("cluster.secret"))?,
@@ -221,16 +230,19 @@ impl Plan {
     /// The control database of a station. It holds the slot ownership, so
     /// the station and its successor share it.
     #[must_use]
-    pub fn control_url(&self, slug: &str) -> String {
+    pub fn control_url(&self, slug: &StationSlug) -> String {
         format!(
             "sqlite://{}",
-            self.data_dir().join(slug).join("control.db").display()
+            self.data_dir()
+                .join(slug.as_str())
+                .join("control.db")
+                .display()
         )
     }
 
     /// The fleet and replication variables of station `slug`, served from
     /// the volume of process `owner`.
-    fn fleet_vars(&self, slug: &str, owner: &str) -> Vec<(&'static str, String)> {
+    fn fleet_vars(&self, slug: &StationSlug, owner: &str) -> Vec<(&'static str, String)> {
         let volume = self.volume_dir(owner);
         vec![
             ("AUTUMN_DATABASE__URL", self.control_url(slug)),
@@ -256,7 +268,7 @@ impl Plan {
                 self.replica_dir().display().to_string(),
             ),
             ("AUTUMN_REPLICATION__RPO_SECS", RPO_SECS.to_string()),
-            ("AUTUMN_REPLICATION__PREFIX", slug.to_owned()),
+            ("AUTUMN_REPLICATION__PREFIX", slug.as_str().to_owned()),
             (
                 "AUTUMN_SERVER__SHUTDOWN_TIMEOUT_SECS",
                 SHUTDOWN_TIMEOUT_SECS.to_string(),
@@ -274,8 +286,8 @@ impl Plan {
     /// station's name, downstream, control database and replica prefix.
     /// `None` when `slug` is not a station.
     #[must_use]
-    pub fn successor_env(&self, slug: &str) -> Option<Vec<(String, String)>> {
-        let station = self.stations().find(|m| m.name == slug)?.clone();
+    pub fn successor_env(&self, slug: &StationSlug) -> Option<Vec<(String, String)>> {
+        let station = self.stations().find(|m| m.slug() == Some(slug))?.clone();
         let standby = self.member("standby")?;
         let own = self.env_for(&station);
         let mut vars: Vec<(String, String)> = self
@@ -284,7 +296,7 @@ impl Plan {
             .filter(|(k, _)| k != "WATERSHED_ROLE")
             .collect();
         vars.push(("WATERSHED_ROLE".to_owned(), "station".to_owned()));
-        vars.push(("WATERSHED_SLUG".to_owned(), slug.to_owned()));
+        vars.push(("WATERSHED_SLUG".to_owned(), slug.as_str().to_owned()));
         if let Some((k, v)) = own.iter().find(|(k, _)| k == "WATERSHED_DOWNSTREAM") {
             vars.push((k.clone(), v.clone()));
         }
@@ -299,14 +311,37 @@ impl Plan {
     /// The stations that send their flow to station `slug`, in flow order.
     /// Empty for a headwater.
     #[must_use]
-    pub fn upstream_of(&self, slug: &str) -> Vec<String> {
+    pub fn upstream_of(&self, slug: &StationSlug) -> Vec<StationSlug> {
         self.stations()
-            .filter(|m| {
+            .filter_map(Member::slug)
+            .filter(|up| {
                 self.downstream
                     .iter()
-                    .any(|(from, to)| from == &m.name && to == slug)
+                    .any(|(from, to)| from == *up && to == slug)
             })
-            .map(|m| m.name.clone())
+            .cloned()
+            .collect()
+    }
+
+    /// The station that station `slug` sends its flow to. `None` at the
+    /// mouth and for a name that is not a station.
+    #[must_use]
+    pub fn downstream_of(&self, slug: &StationSlug) -> Option<&StationSlug> {
+        self.downstream
+            .iter()
+            .find(|(from, _)| from == slug)
+            .map(|(_, to)| to)
+    }
+
+    /// The confluence's `[http.client.base_urls]`: for each process that
+    /// serves the app (the stations and the standby), its name and its
+    /// `iroh://` URL. A named client (`Client::named`) calls it by name.
+    #[must_use]
+    pub fn base_urls(&self) -> BTreeMap<String, String> {
+        self.members
+            .iter()
+            .filter(|m| matches!(m.kind, MemberKind::Station(_) | MemberKind::Standby))
+            .map(|m| (m.name.clone(), self.iroh_url(m)))
             .collect()
     }
 
@@ -426,19 +461,20 @@ impl Plan {
         }
         let serve_app = matches!(member.kind, MemberKind::Station(_) | MemberKind::Standby);
         vars.push(("AUTUMN_IROH__SERVE_APP", serve_app.to_string()));
+        if serve_app && let Some(confluence) = self.member("confluence") {
+            vars.push(("WATERSHED_CONFLUENCE", confluence.id.clone()));
+        }
         match &member.kind {
             MemberKind::Station(slug) => {
                 vars.push(("WATERSHED_ROLE", "station".to_owned()));
                 vars.push(("WATERSHED_SLUG", slug.as_str().to_owned()));
                 if let Some(down) = self
-                    .downstream
-                    .iter()
-                    .find(|(from, _)| from == slug.as_str())
-                    .and_then(|(_, to)| self.member(to))
+                    .downstream_of(slug)
+                    .and_then(|to| self.member(to.as_str()))
                 {
                     vars.push(("WATERSHED_DOWNSTREAM", self.iroh_url(down)));
                 }
-                vars.extend(self.fleet_vars(slug.as_str(), &member.name));
+                vars.extend(self.fleet_vars(slug, &member.name));
             }
             MemberKind::Standby => vars.push(("WATERSHED_ROLE", "standby".to_owned())),
             MemberKind::Stranger => vars.push(("WATERSHED_ROLE", "stranger".to_owned())),

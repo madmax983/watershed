@@ -16,6 +16,10 @@ pub const SLUG_VAR: &str = "WATERSHED_SLUG";
 /// Variable that holds the downstream `iroh://` URL. Absent at the mouth.
 pub const DOWNSTREAM_VAR: &str = "WATERSHED_DOWNSTREAM";
 
+/// Variable that holds the confluence's iroh endpoint id. Only that peer
+/// can move the downstream at run time. Absent: no peer can.
+pub const CONFLUENCE_VAR: &str = "WATERSHED_CONFLUENCE";
+
 /// Variable that holds the root of the hydro fleet, an absolute path.
 /// Absent: `hydro` beside the default fleet root.
 pub const HYDRO_ROOT_VAR: &str = "WATERSHED_HYDRO_ROOT";
@@ -54,6 +58,8 @@ pub struct Settings {
     pub role: Role,
     /// The downstream station, as `iroh://<id>@<ip:port>`.
     pub downstream: Option<String>,
+    /// The confluence's iroh endpoint id. Only it can move the downstream.
+    pub confluence: Option<String>,
     /// The supervisor's pid, if a supervisor started this process.
     pub parent: Option<u32>,
     /// The root of the hydro fleet. `None`: beside the default fleet root.
@@ -81,6 +87,7 @@ impl Settings {
         {
             return Err(SettingsError::Downstream(url.clone()));
         }
+        let confluence = var(CONFLUENCE_VAR).filter(|s| !s.is_empty());
         let parent = match var(PARENT_VAR).filter(|s| !s.is_empty()) {
             Some(pid) => Some(pid.parse().map_err(|_| SettingsError::Parent(pid))?),
             None => None,
@@ -93,6 +100,7 @@ impl Settings {
         Ok(Self {
             role,
             downstream,
+            confluence,
             parent,
             hydro_root,
         })

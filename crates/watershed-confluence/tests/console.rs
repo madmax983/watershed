@@ -12,8 +12,9 @@ use std::sync::Arc;
 use autumn_web::test::{RequestBuilder, TestApp, TestClient};
 use basin::river::River;
 use watershed_confluence::console::{self, Console};
-use watershed_confluence::drought::Drought;
+use watershed_confluence::drought::{self, Drought};
 use watershed_confluence::plan::Plan;
+use watershed_confluence::river_sketches;
 use watershed_confluence::supervisor::Supervisor;
 
 const HOST: &str = "127.0.0.1:3000";
@@ -42,6 +43,10 @@ fn console_app() -> Fixture {
             console::console_stranger,
             console::console_rain,
             console::api_dial,
+            drought::console_flood,
+            drought::console_takeover,
+            drought::console_giveback,
+            river_sketches::api_sketch_readings,
         ])
         .state_initializer(move |state| {
             state.insert_extension(console);
@@ -163,4 +168,58 @@ async fn the_console_shows_the_standby_and_a_restart_for_each_station() {
         map.contains(r#"id="standby""#),
         "the polled map keeps the standby"
     );
+}
+
+const BATCH: &str =
+    r#"{"station":"alder","readings":[{"id":"x-0","stage_cm":1,"discharge_lps":1}]}"#;
+
+/// The Act 3 controls and the sketch batch route, each as a `POST`.
+fn act_three_posts(f: &Fixture) -> Vec<(&'static str, RequestBuilder)> {
+    let batch: serde_json::Value = serde_json::from_str(BATCH).expect("json");
+    vec![
+        ("flood", f.client.post("/console/flood")),
+        (
+            "takeover",
+            f.client.post("/console/stations/alder/takeover"),
+        ),
+        (
+            "giveback",
+            f.client.post("/console/stations/alder/giveback"),
+        ),
+        (
+            "sketches",
+            f.client.post("/api/sketches/readings").json(&batch),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_form_on_another_site_cannot_flood_take_over_or_give_back() {
+    let f = console_app();
+    for (name, req) in act_three_posts(&f) {
+        let status = from_browser(req, Some("cross-site"), Some(EVIL))
+            .send()
+            .await
+            .status
+            .as_u16();
+        assert_eq!(status, 403, "{name} from another site");
+    }
+}
+
+#[tokio::test]
+async fn the_act_three_controls_still_answer_a_client_without_a_browser() {
+    // No process runs here: the flood reaches no station (200), the
+    // supervisor refuses the takeover and the giveback (409), and the
+    // batch finds no station to answer (502). None is the guard's 403.
+    let f = console_app();
+    let want = [
+        ("flood", 200),
+        ("takeover", 409),
+        ("giveback", 409),
+        ("sketches", 502),
+    ];
+    for ((name, req), (_, status)) in act_three_posts(&f).into_iter().zip(want) {
+        let got = from_browser(req, None, None).send().await.status.as_u16();
+        assert_eq!(got, status, "{name}");
+    }
 }

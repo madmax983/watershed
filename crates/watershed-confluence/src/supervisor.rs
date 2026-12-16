@@ -7,11 +7,16 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use autumn_web::AppState;
+use autumn_web::http::Client;
+use autumn_web::wire::WireError;
+use basin::ids::StationSlug;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use thiserror::Error;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
+use watershed_station::api::{Downstream, rewire_endpoint};
 
 use crate::plan::{MemberKind, Plan};
 
@@ -20,6 +25,42 @@ pub const STANDBY: &str = "standby";
 
 /// How long a graceful stop may take before SIGKILL.
 pub const GRACEFUL_STOP: Duration = Duration::from_secs(30);
+
+/// How long the supervisor tries to move one station's downstream.
+pub const REWIRE_DEADLINE: Duration = Duration::from_secs(8);
+/// How long one rewire call may take.
+const REWIRE_CALL: Duration = Duration::from_secs(2);
+/// The pause between two rewire calls to one station.
+const REWIRE_POLL: Duration = Duration::from_millis(250);
+
+autumn_web::wire_client! {
+    name = WiringClient,
+    endpoints = [rewire_endpoint]
+}
+
+/// Point one station at a new downstream. Every field read here is checked
+/// at build time.
+///
+/// # Errors
+///
+/// Returns the wire error of a failed call.
+#[autumn_web::contract_checked(client = WiringClient)]
+pub async fn send_rewire(station: WiringClient, url: String) -> Result<String, WireError> {
+    let wiring = station.rewire(Downstream { url }).await?;
+    Ok(wiring.url)
+}
+
+/// The app state that the supervisor's iroh calls go through.
+#[derive(Default)]
+struct Link(std::sync::OnceLock<AppState>);
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link")
+            .field("linked", &self.0.get().is_some())
+            .finish()
+    }
+}
 
 /// A supervisor error.
 #[derive(Debug, Error)]
@@ -44,17 +85,6 @@ pub enum SupervisorError {
     /// The name is not a station.
     #[error("{0} is not a station")]
     NotAStation(String),
-    /// Other stations send their flow to this station's own endpoint.
-    #[error(
-        "only a headwater can be taken over: {} send flow to {station}'s own endpoint",
-        upstream.join(" and ")
-    )]
-    NotAHeadwater {
-        /// The station.
-        station: String,
-        /// The stations upstream of it.
-        upstream: Vec<String>,
-    },
     /// The standby serves another station already.
     #[error("the standby serves {0} already")]
     StandbyBusy(String),
@@ -82,6 +112,9 @@ pub struct Supervisor {
     /// Held for the whole of a start, a takeover or a giveback. Each one
     /// checks `serving`, then acts; no other one may act in between.
     ops: Mutex<()>,
+    /// The confluence's app state, once it runs. Without it the supervisor
+    /// cannot call a station, so it moves no downstream.
+    link: Link,
 }
 
 impl Supervisor {
@@ -94,7 +127,14 @@ impl Supervisor {
             children: Mutex::new(BTreeMap::new()),
             serving: std::sync::Mutex::new(BTreeMap::new()),
             ops: Mutex::new(()),
+            link: Link::default(),
         }
+    }
+
+    /// Give the supervisor the confluence's app state. Its iroh endpoint
+    /// carries each rewire call. A second call changes nothing.
+    pub fn link(&self, state: AppState) {
+        let _first = self.link.0.set(state);
     }
 
     /// The plan.
@@ -143,12 +183,18 @@ impl Supervisor {
         if member.kind == MemberKind::Confluence {
             return Err(SupervisorError::Confluence);
         }
-        if let MemberKind::Station(slug) = &member.kind
-            && let Some(by) = self.successor_of(slug.as_str())
-        {
-            return Err(SupervisorError::StandbyBusy(format!("{slug} (as {by})")));
+        let mut vars = self.plan.env_for(member);
+        if let MemberKind::Station(slug) = &member.kind {
+            if let Some(by) = self.successor_of(slug) {
+                return Err(SupervisorError::StandbyBusy(format!("{slug} (as {by})")));
+            }
+            // If the standby serves the station below, send flow to it.
+            if let Some(url) = self.downstream_url(slug) {
+                vars.retain(|(k, _)| k != watershed_station::settings::DOWNSTREAM_VAR);
+                vars.push((watershed_station::settings::DOWNSTREAM_VAR.to_owned(), url));
+            }
         }
-        self.spawn(name, self.plan.env_for(member)).await
+        self.spawn(name, vars).await
     }
 
     /// Start process `name` with `vars`. A process that runs is left alone.
@@ -287,16 +333,65 @@ impl Supervisor {
     /// The process that serves station `slug` now: the standby after a
     /// takeover, else the station's own process.
     #[must_use]
-    pub fn served_by(&self, slug: &str) -> String {
-        self.successor_of(slug).unwrap_or_else(|| slug.to_owned())
+    pub fn served_by(&self, slug: &StationSlug) -> String {
+        self.successor_of(slug)
+            .unwrap_or_else(|| slug.as_str().to_owned())
     }
 
-    fn successor_of(&self, slug: &str) -> Option<String> {
+    fn successor_of(&self, slug: &StationSlug) -> Option<String> {
         self.serving
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(slug)
+            .get(slug.as_str())
             .cloned()
+    }
+
+    /// The `iroh://` URL that station `slug` must send its flow to now: the
+    /// process that serves the station below it. `None` at the mouth.
+    #[must_use]
+    pub fn downstream_url(&self, slug: &StationSlug) -> Option<String> {
+        let down = self.plan.downstream_of(slug)?;
+        let member = self.plan.member(&self.served_by(down))?;
+        Some(self.plan.iroh_url(member))
+    }
+
+    /// Point each station upstream of `slug` at the process that serves
+    /// `slug` now. Each call is tried until [`REWIRE_DEADLINE`]. A station
+    /// that does not answer (dead or frozen) is logged and left; a station
+    /// that starts later gets the right URL from [`Self::start`].
+    async fn rewire_upstream(&self, slug: &StationSlug) {
+        let Some(state) = self.link.0.get() else {
+            tracing::warn!(
+                station = slug.as_str(),
+                "supervisor: no app state; the upstream stations keep their downstream"
+            );
+            return;
+        };
+        let mut calls = tokio::task::JoinSet::new();
+        for up in self.plan.upstream_of(slug) {
+            let (Some(member), Some(url)) = (
+                self.plan.member(&self.served_by(&up)),
+                self.downstream_url(&up),
+            ) else {
+                continue;
+            };
+            let client = WiringClient::new(self.plan.iroh_url(member), Client::from_state(state));
+            calls.spawn(async move {
+                let moved = rewire_until(client, url.clone()).await;
+                (up, url, moved)
+            });
+        }
+        while let Some(Ok((up, url, moved))) = calls.join_next().await {
+            if moved {
+                tracing::info!(station = up.as_str(), downstream = %url, "supervisor: rewired");
+            } else {
+                tracing::warn!(
+                    station = up.as_str(),
+                    downstream = %url,
+                    "supervisor: the station did not take its new downstream"
+                );
+            }
+        }
     }
 
     fn wipe(&self, name: &str) -> Result<(), SupervisorError> {
@@ -319,28 +414,18 @@ impl Supervisor {
     /// first open, once the station's slot lease lapses and the standby
     /// claims the slots under a new epoch.
     ///
-    /// Only a headwater can be taken over. Each upstream station sends its
-    /// flow to the endpoint that it got at boot, so a successor of a mid
-    /// station would get no inflow.
+    /// Then each station upstream sends its flow to the standby.
     ///
     /// # Errors
     ///
-    /// Returns a [`SupervisorError`] for a name that is not a station, a
-    /// station that is not a headwater, or a standby that serves another
-    /// station.
-    pub async fn takeover(&self, slug: &str) -> Result<(), SupervisorError> {
+    /// Returns a [`SupervisorError`] for a name that is not a station or a
+    /// standby that serves another station.
+    pub async fn takeover(&self, slug: &StationSlug) -> Result<(), SupervisorError> {
         let _op = self.ops.lock().await;
         let vars = self
             .plan
             .successor_env(slug)
-            .ok_or_else(|| SupervisorError::NotAStation(slug.to_owned()))?;
-        let upstream = self.plan.upstream_of(slug);
-        if !upstream.is_empty() {
-            return Err(SupervisorError::NotAHeadwater {
-                station: slug.to_owned(),
-                upstream,
-            });
-        }
+            .ok_or_else(|| SupervisorError::NotAStation(slug.as_str().to_owned()))?;
         let busy = self
             .serving
             .lock()
@@ -351,8 +436,8 @@ impl Supervisor {
         if let Some(other) = busy {
             return Err(SupervisorError::StandbyBusy(other));
         }
-        if self.is_running(slug).await {
-            self.kill(slug).await?;
+        if self.is_running(slug.as_str()).await {
+            self.kill(slug.as_str()).await?;
         }
         if self.is_running(STANDBY).await {
             self.kill(STANDBY).await?;
@@ -362,8 +447,12 @@ impl Supervisor {
         self.serving
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(slug.to_owned(), STANDBY.to_owned());
-        tracing::info!(station = slug, "supervisor: the standby takes over");
+            .insert(slug.as_str().to_owned(), STANDBY.to_owned());
+        tracing::info!(
+            station = slug.as_str(),
+            "supervisor: the standby takes over"
+        );
+        self.rewire_upstream(slug).await;
         Ok(())
     }
 
@@ -371,16 +460,17 @@ impl Supervisor {
     ///
     /// The standby stops gracefully, so its last frames and log records
     /// ship and it releases the slots. The station starts on an empty
-    /// volume and restores both fleets. The standby waits again.
+    /// volume and restores both fleets. The standby waits again. Each
+    /// station upstream sends its flow to the station's own process again.
     ///
     /// # Errors
     ///
     /// Returns [`SupervisorError::NotTakenOver`] when the standby does not
     /// serve the station, or the error of a stop or a start.
-    pub async fn giveback(&self, slug: &str) -> Result<(), SupervisorError> {
+    pub async fn giveback(&self, slug: &StationSlug) -> Result<(), SupervisorError> {
         let _op = self.ops.lock().await;
         if self.successor_of(slug).is_none() {
-            return Err(SupervisorError::NotTakenOver(slug.to_owned()));
+            return Err(SupervisorError::NotTakenOver(slug.as_str().to_owned()));
         }
         if self.is_running(STANDBY).await {
             self.stop(STANDBY, GRACEFUL_STOP).await?;
@@ -388,12 +478,13 @@ impl Supervisor {
         self.serving
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(slug);
-        self.wipe(slug)?;
+            .remove(slug.as_str());
+        self.wipe(slug.as_str())?;
         self.wipe(STANDBY)?;
-        self.start_locked(slug).await?;
+        self.start_locked(slug.as_str()).await?;
         self.start_locked(STANDBY).await?;
-        tracing::info!(station = slug, "supervisor: the station is back");
+        tracing::info!(station = slug.as_str(), "supervisor: the station is back");
+        self.rewire_upstream(slug).await;
         Ok(())
     }
 
@@ -419,5 +510,22 @@ impl Supervisor {
             tracing::info!(process = name.as_str(), "supervisor: stopped");
         }
         children.clear();
+    }
+}
+
+/// Call `rewire` on one station until it answers or [`REWIRE_DEADLINE`]
+/// passes. True when the station took the URL.
+async fn rewire_until(client: WiringClient, url: String) -> bool {
+    let end = tokio::time::Instant::now() + REWIRE_DEADLINE;
+    loop {
+        let sent =
+            tokio::time::timeout(REWIRE_CALL, send_rewire(client.clone(), url.clone())).await;
+        if matches!(sent, Ok(Ok(ref took)) if *took == url) {
+            return true;
+        }
+        if tokio::time::Instant::now() + REWIRE_POLL >= end {
+            return false;
+        }
+        tokio::time::sleep(REWIRE_POLL).await;
     }
 }

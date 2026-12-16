@@ -2,7 +2,7 @@
 //!
 //! One test binary: one link, less disk.
 
-#![allow(clippy::expect_used, reason = "test helpers")]
+#![allow(clippy::expect_used, clippy::panic, reason = "test helpers")]
 
 mod book;
 mod bounds;

@@ -57,7 +57,7 @@ pub async fn me_stations(identity: EdgeIdentity, assets: EdgeAssets) -> Html<Str
             }
             ul {
                 @for slug in river.topo_order() {
-                    li { a href=(station_path(slug.as_str())) { (slug.as_str()) } }
+                    li { a href=(station_path(slug)) { (slug.as_str()) } }
                 }
             }
         }

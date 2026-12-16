@@ -4,9 +4,6 @@
 //! iroh endpoint id only. It joins the basin cluster on the iroh transport
 //! and sends its discharge downstream with a wire client.
 
-// No panic in production code: a fault is a typed error.
-#![warn(clippy::unreachable, clippy::panic)]
-
 pub mod api;
 pub mod canary;
 pub mod core;
@@ -51,10 +48,7 @@ pub fn app(settings: Settings) -> AppBuilder {
     let role = settings.role.clone();
     let hydro_root = settings.hydro_root.clone();
     let core = StationCore::new(settings.role);
-    let wiring = Wiring {
-        downstream: settings.downstream,
-        ..Wiring::default()
-    };
+    let wiring = Wiring::new(settings.downstream, settings.confluence);
     let loops = HydroLoops::default();
     let stop = loops.clone();
     canary::mount(autumn_web::app())
@@ -64,6 +58,7 @@ pub fn app(settings: Settings) -> AppBuilder {
             api::rain,
             api::basin,
             api::whoami,
+            api::rewire,
             api::dial,
             api::coverage,
             sketches::sketches,

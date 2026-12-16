@@ -119,7 +119,9 @@ async fn the_reader_page_names_the_reader_from_the_claims() {
     let page = get(ME_PATH, InMemoryEdgeKv::new(), Some(reader())).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("hydrologist-7"), "{}", page.body);
-    assert!(page.body.contains(&station_path("alder")));
+    assert!(page.body.contains(&station_path(
+        &basin::ids::StationSlug::new("alder").expect("slug")
+    )));
 }
 
 #[tokio::test]

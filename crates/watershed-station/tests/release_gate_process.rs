@@ -6,7 +6,7 @@
 //! `duration_ms` at the top level or under `fields`. `logs triage` reads the
 //! WARN and ERROR events.
 
-#![allow(clippy::expect_used, reason = "test helpers")]
+#![allow(clippy::expect_used, clippy::panic, reason = "test helpers")]
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
