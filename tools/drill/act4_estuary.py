@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import time
+import urllib.parse
 from pathlib import Path
 
 from .core import (ROOT, SKIP, TARGET, access_log, autumn, check, free_port, http, run, spawn,
@@ -28,9 +29,9 @@ from .core import (ROOT, SKIP, TARGET, access_log, autumn, check, free_port, htt
 ESTUARY = ROOT / "crates" / "watershed-estuary"
 BASE_DOMAIN = "watershed.test"
 SECRET = "drill-edge-secret"
-# The confluence sends this CORS header on each response. The node copies
-# only the security and CSP headers at start; CORS is a `--response-header`.
-CORS = "access-control-allow-origin: *"
+# The confluence sends no CORS header (it turns CORS off in each profile), so
+# the node needs no `--response-header` for it (F-22).
+ADMIN_HEADER = "x-watershed-admin-token"
 PLAIN_502 = b"Bad Gateway: the origin did not answer\n"
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 
@@ -81,6 +82,11 @@ def _kv(basin) -> dict[str, str]:
     return json.loads(body)
 
 
+def _seed(basin) -> dict[str, str]:
+    """The edge seed of the basin: the reader, the password and the admin token."""
+    return json.loads((basin.run_dir / "edge-seed.json").read_text())
+
+
 def _views(basin) -> dict[str, str]:
     """The origin KV once every station has a latest reading."""
     wait_for("station views", lambda: all('"latest":{' in v for v in _kv(basin).values())
@@ -98,7 +104,7 @@ class Node:
         self.log = ctx.work / f"{name}.log"
         self.addr = f"127.0.0.1:{free_port()}"
         cmd = [autumn(), "edge", "serve", "--origin", origin, "--capsule", str(_capsule(ctx)),
-               "--listen", self.addr, "--kv", str(self.kv_file), "--response-header", CORS]
+               "--listen", self.addr, "--kv", str(self.kv_file)]
         if not probe:
             cmd.append("--no-probe")
         self.proc = _start(cmd, self.log)
@@ -254,6 +260,30 @@ def reader_falls_through(ctx):
           and down[0] == 502 and down_lane == "origin (missing_capability)"
           and b"Signed in" not in down[2] and "set-cookie" not in down[1])
     return ok, f"up={up[0]} {up_lane}; down={down[0]} {down_lane}"
+
+
+@check("act4", "control_routes_refuse_the_edge", needs_basin=True)
+def control_routes_refuse_edge(ctx):
+    """I-6: a control route that falls through a node is a 403; the edge routes are not."""
+    basin = ctx.need_basin()
+    node = _node_a(ctx)
+    target = json.dumps({"url": "http://127.0.0.1:9", "secret": SECRET})
+    token = {ADMIN_HEADER: _seed(basin)["admin_token"]}
+    via_target = node.post("/api/edge/target", target, token)
+    target_lane = node.lane("POST", "/api/edge/target")
+    via_api = node.get("/api/basin")
+    api_lane = node.lane("GET", "/api/basin")
+    via_kill = node.post("/console/stations/nowhere/kill", "", FORM)
+    kill_lane = node.lane("POST", "/console/stations/nowhere/kill")
+    direct = basin.get("/api/basin")
+    page = node.get("/s/alder")
+    ok = (via_target[0] == 403 and via_api[0] == 403 and via_kill[0] == 403
+          and target_lane is not None and target_lane.startswith("origin")
+          and api_lane is not None and api_lane.startswith("origin")
+          and kill_lane is not None and kill_lane.startswith("origin")
+          and direct[0] == 200 and page[0] == 200)
+    return ok, (f"target={via_target[0]} {target_lane} api={via_api[0]} {api_lane} "
+                f"kill={via_kill[0]} {kill_lane} direct={direct[0]} page={page[0]}")
 
 
 @check("act4", "edge_nodes_stop", needs_basin=True)
@@ -455,12 +485,16 @@ def origin_publish_accepted(ctx):
         return _no_node()
     basin = ctx.need_basin()
     worker = _worker(ctx)
-    status, _, body = basin.post("/api/edge/target",
-                                 json.dumps({"url": f"http://{worker.addr}", "secret": SECRET}))
+    target = json.dumps({"url": f"http://{worker.addr}", "secret": SECRET})
+    anonymous = basin.post("/api/edge/target", target)[0]
+    wrong = basin.post("/api/edge/target", target, headers={ADMIN_HEADER: "wrong"})[0]
+    status, _, body = basin.post("/api/edge/target", target,
+                                 headers={ADMIN_HEADER: _seed(basin)["admin_token"]})
     reports = json.loads(body) if status == 200 else []
     taken = {r["shard"]: r["result"].get("Ok", {}).get("written") for r in reports}
-    ok = status == 200 and len(taken) >= 6 and all(n == 1 for n in taken.values())
-    return ok, f"status={status} written={taken}"
+    ok = (anonymous == 401 and wrong == 401 and status == 200 and len(taken) >= 6
+          and all(n == 1 for n in taken.values()))
+    return ok, f"no_token={anonymous} wrong_token={wrong} status={status} written={taken}"
 
 
 @check("act4do", "publish_is_refused_with_a_wrong_hmac_or_a_stale_timestamp", needs_basin=True)
@@ -513,7 +547,12 @@ def reader_reads_session(ctx):
         return _no_node()
     basin = ctx.need_basin()
     worker = _worker(ctx)
-    status, headers, _ = http("POST", basin.addr, "/me/session", "user=ada", headers=FORM)
+    seed = _seed(basin)
+    reader = seed["reader"]
+    form = urllib.parse.urlencode({"user": reader, "password": seed["password"]})
+    refused = http("POST", basin.addr, "/me/session",
+                   urllib.parse.urlencode({"user": reader, "password": "wrong"}), headers=FORM)
+    status, headers, _ = http("POST", basin.addr, "/me/session", form, headers=FORM)
     cookie = headers.get("set-cookie", "").split(";", 1)[0]
     published = wait_for("the session record", lambda: any(
         k.startswith("session:") for k in (worker.objects() or {}).get("me", [])), 30)
@@ -522,11 +561,12 @@ def reader_reads_session(ctx):
     none = worker.get(host, "/me/stations")
     forged = worker.get(host, "/me/stations", {"Cookie": "autumn.sid=0000-forged"})
     elsewhere = worker.get(f"alder.{BASE_DOMAIN}", "/me/stations", {"Cookie": cookie})
-    ok = (status == 303 and cookie.startswith("autumn.sid=") and published
-          and signed[0] == 200 and b"Signed in as <strong>ada</strong>" in signed[2]
+    ok = (refused[0] == 401 and "set-cookie" not in refused[1]
+          and status == 303 and cookie.startswith("autumn.sid=") and published
+          and signed[0] == 200 and f"Signed in as <strong>{reader}</strong>".encode() in signed[2]
           and "set-cookie" not in signed[1]
           and none[0] == 502 and forged[0] == 502 and elsewhere[0] == 502)
-    return ok, (f"login={status} published={published} signed={signed[0]} none={none[0]} "
+    return ok, (f"wrong_password={refused[0]} login={status} published={published} signed={signed[0]} none={none[0]} "
                 f"forged={forged[0]} other_shard={elsewhere[0]}")
 
 

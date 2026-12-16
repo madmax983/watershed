@@ -85,6 +85,39 @@ fn a_signed_batch_signs_its_own_body() {
 }
 
 #[test]
+fn a_target_is_a_scheme_a_host_and_a_port_only() {
+    for bad in [
+        "http://evil.example/x?",
+        "http://evil.example/path",
+        "http://evil.example#frag",
+        "http://user@127.0.0.1:9",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:",
+        "http://[::1]junk",
+        "http://",
+        "http:// spaced",
+    ] {
+        assert!(PublishTarget::new(bad, "s").is_err(), "{bad}");
+    }
+    let v6 = PublishTarget::new("http://[::1]:8787", "s").expect("v6");
+    assert_eq!(v6.host(), "::1");
+    assert!(v6.is_loopback());
+    let named = PublishTarget::new("https://Edge.Example", "s").expect("named");
+    assert_eq!(named.host(), "edge.example");
+    assert!(!named.is_loopback());
+    assert!(
+        PublishTarget::new("http://localhost:9", "s")
+            .expect("local")
+            .is_loopback()
+    );
+    assert!(
+        !PublishTarget::new("http://127.0.0.1.evil.example", "s")
+            .expect("evil")
+            .is_loopback()
+    );
+}
+
+#[test]
 fn a_target_needs_an_http_url_and_a_secret() {
     assert!(PublishTarget::new("http://127.0.0.1:8787", "s").is_ok());
     assert!(PublishTarget::new("ftp://x", "s").is_err());
