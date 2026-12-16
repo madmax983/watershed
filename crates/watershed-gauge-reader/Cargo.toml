@@ -1,0 +1,36 @@
+[package]
+name = "watershed-gauge-reader"
+description = "Act 7: the gauge reader. An MCP tool that asks before it calibrates a gauge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Unit-test harnesses of the lib and the bin hold no tests. Each one would
+# link a full debug binary (about 1 GB) into the shared target directory.
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "watershed-gauge-reader"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+autumn-web.workspace = true
+basin.workspace = true
+maud.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+autumn-web = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -5851,6 +5851,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "watershed-gauge-reader"
+version = "0.1.0"
+dependencies = [
+ "autumn-web",
+ "basin",
+ "maud",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "watershed-ridealong"
+version = "0.1.0"
+dependencies = [
+ "autumn-devtools-core",
+ "autumn-web",
+ "base64 0.22.1",
+ "bytes",
+ "diesel",
+ "diesel-async",
+ "h3",
+ "h3-quinn",
+ "http",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "watershed-station"
 version = "0.1.0"
 dependencies = [
