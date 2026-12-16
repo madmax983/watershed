@@ -1,5 +1,5 @@
-//! Watershed markup. It depends on `autumn-ui` and `maud` only, so the edge
-//! capsule can build it for `wasm32-wasip1`.
+//! Watershed markup. It has no `autumn-web` dependency, so the edge capsule
+//! can build it for `wasm32-wasip1`.
 //!
 //! Each component has a view model, a markup function and a fixture. The
 //! fixtures are registered in [`catalogue`].
@@ -15,8 +15,8 @@ use maud::Markup;
 
 pub use components::{console_page, coverage_panel, gauge_card, river_map, station_page};
 pub use views::{
-    CoverageRow, GaugeView, MapLink, MapStation, MapView, ReadingView, Safety, StationCoverage,
-    StationView,
+    CoverageRow, GaugeView, MapLink, MapStation, MapView, ReadingView, Safety, StandbyView,
+    StationCoverage, StationView,
 };
 
 /// The path of the Autumn design tokens.
@@ -40,20 +40,6 @@ pub fn asset(path: &str) -> Option<&'static [u8]> {
         scripts::CSRF_JS_PATH => scripts::CSRF_JS.as_bytes(),
         _ => return None,
     })
-}
-
-/// The content type of a static file, from its extension.
-#[must_use]
-pub fn content_type(path: &str) -> &'static str {
-    let ext = std::path::Path::new(path)
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("css") => "text/css; charset=utf-8",
-        Some("js") => "text/javascript; charset=utf-8",
-        _ => "application/octet-stream",
-    }
 }
 
 /// The layout for every Watershed page and fragment.

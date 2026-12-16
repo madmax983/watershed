@@ -5,7 +5,9 @@ use autumn_ui::Unhashed;
 use basin::lifecycle::StationState;
 use proptest::prelude::*;
 use watershed_ui::fixtures::{sample_map, sample_station};
-use watershed_ui::{GaugeView, Safety, StationView, gauge_card, river_map, station_page};
+use watershed_ui::{
+    GaugeView, Safety, StandbyView, StationView, console_page, gauge_card, river_map, station_page,
+};
 
 #[test]
 fn station_view_round_trips_as_json() {
@@ -58,6 +60,50 @@ fn river_map_has_six_stations_and_the_total() {
     assert_eq!(html.matches("<circle").count(), 6);
     assert!(html.contains("Basin total"));
     assert!(html.contains("role=\"img\""));
+}
+
+#[test]
+fn the_console_has_a_restart_for_each_station() {
+    // A viewer who kills a station can bring it back from the console.
+    let map = sample_map();
+    let html = console_page(&map).into_string();
+    for s in &map.stations {
+        assert!(html.contains(&format!(
+            r#"hx-post="/console/stations/{}/restart""#,
+            s.slug
+        )));
+        assert!(html.contains(&format!("Restart {}", s.slug)));
+    }
+}
+
+#[test]
+fn river_map_shows_the_standby_in_words() {
+    // R1: the console shows six stations and one standby.
+    let mut map = sample_map();
+    let html = river_map(&map).into_string();
+    assert!(html.contains(r#"<p id="standby" class="state-flowing">"#));
+    assert!(html.contains("Standby: standing by; sees 8 members"));
+
+    map.standby = Some(StandbyView {
+        members: Some(8),
+        serving: Some(basin::ids::StationSlug::new("cedar").expect("slug")),
+    });
+    let html = river_map(&map).into_string();
+    assert!(html.contains("Standby: serves cedar; sees 8 members"));
+    assert!(html.contains("state-restoring"));
+
+    map.standby = Some(StandbyView {
+        members: None,
+        serving: None,
+    });
+    assert!(
+        river_map(&map)
+            .into_string()
+            .contains("Standby: not answering")
+    );
+
+    map.standby = None;
+    assert!(!river_map(&map).into_string().contains("standby"));
 }
 
 #[test]

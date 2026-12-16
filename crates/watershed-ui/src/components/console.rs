@@ -1,4 +1,5 @@
-//! The console: the map and the controls to kill, freeze or thaw a station.
+//! The console: the map and the controls to kill, freeze, thaw or restart
+//! a station.
 
 use maud::{Markup, html};
 
@@ -23,6 +24,7 @@ pub fn console_page(map: &MapView) -> Markup {
                     button class="control control-danger" type="button" hx-post={ "/console/stations/" (s.slug) "/kill" } hx-target="#map" hx-select="#map" hx-swap="outerHTML" { "Kill " (s.slug) }
                     button class="control" type="button" hx-post={ "/console/stations/" (s.slug) "/freeze" } hx-target="#map" hx-select="#map" hx-swap="outerHTML" { "Freeze " (s.slug) }
                     button class="control" type="button" hx-post={ "/console/stations/" (s.slug) "/thaw" } hx-target="#map" hx-select="#map" hx-swap="outerHTML" { "Thaw " (s.slug) }
+                    button class="control" type="button" hx-post={ "/console/stations/" (s.slug) "/restart" } hx-target="#map" hx-select="#map" hx-swap="outerHTML" { "Restart " (s.slug) }
                 }
             }
             div class="controls" {
