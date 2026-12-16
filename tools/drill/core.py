@@ -244,3 +244,34 @@ def scratch() -> Path:
     base = TARGET / "drill"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="work-", dir=base))
+
+
+def spawn(cmd: list[str], log: Path, env: dict | None = None,
+          cwd: Path | None = None) -> subprocess.Popen:
+    """Start a long-running process. Its stdout and stderr go to `log`."""
+    full_env = dict(os.environ)
+    if env:
+        full_env.update(env)
+    with log.open("w") as out:
+        return subprocess.Popen(cmd, env=full_env, cwd=cwd, stdout=out, stderr=subprocess.STDOUT)
+
+
+def stop(proc: subprocess.Popen) -> None:
+    """Stop a process that the drill started: SIGTERM, then SIGKILL after 20 s."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def access_log(log: Path) -> list[tuple[str, str, int, str]]:
+    """The `METHOD path status lane` lines of an `autumn edge serve` log."""
+    lines = []
+    for line in log.read_text(errors="replace").splitlines():
+        parts = line.split(" ")
+        if len(parts) >= 5 and parts[2].isdigit() and parts[-1].endswith("ms"):
+            lines.append((parts[0], parts[1], int(parts[2]), " ".join(parts[3:-1])))
+    return lines
