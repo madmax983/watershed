@@ -13,8 +13,11 @@ use autumn_ui::fixture::Catalogue;
 use autumn_ui::{Document, scripts, tokens};
 use maud::Markup;
 
-pub use components::{console_page, gauge_card, river_map, station_page};
-pub use views::{GaugeView, MapLink, MapStation, MapView, ReadingView, Safety, StationView};
+pub use components::{console_page, coverage_panel, gauge_card, river_map, station_page};
+pub use views::{
+    CoverageRow, GaugeView, MapLink, MapStation, MapView, ReadingView, Safety, StationCoverage,
+    StationView,
+};
 
 /// The path of the Autumn design tokens.
 pub const TOKENS_CSS_PATH: &str = "/static/css/autumn-tokens.css";

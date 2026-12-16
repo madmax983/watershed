@@ -132,6 +132,14 @@ impl StationCore {
         level
     }
 
+    /// Take up the count and the time of readings that a restore brought
+    /// back. Rain and inflow start again at zero.
+    pub fn resume(&self, readings: u64, at_ms: u64) {
+        let mut inner = self.lock();
+        inner.readings = inner.readings.max(readings);
+        inner.at_ms = inner.at_ms.max(at_ms);
+    }
+
     /// How many readings this process committed.
     #[must_use]
     pub fn readings(&self) -> u64 {

@@ -79,9 +79,14 @@ pub async fn poll_once(state: &AppState) {
     for member in plan.stations().cloned() {
         let state = state.clone();
         let plan = plan.clone();
+        // After a takeover the standby serves the station (Act 3).
+        let serving = plan
+            .member(&console.supervisor.served_by(&member.name))
+            .cloned()
+            .unwrap_or_else(|| member.clone());
         tasks.spawn(async move {
-            let gauge = within(gauges::read_gauge(client(&state, &plan, &member))).await;
-            let membership = within(gauges::read_membership(client(&state, &plan, &member))).await;
+            let gauge = within(gauges::read_gauge(client(&state, &plan, &serving))).await;
+            let membership = within(gauges::read_membership(client(&state, &plan, &serving))).await;
             (member, gauge, membership)
         });
     }
@@ -92,6 +97,7 @@ pub async fn poll_once(state: &AppState) {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = view;
     }
+    crate::drought::poll_coverage(state).await;
     let now = now_ms();
     while let Some(Ok((member, gauge, membership))) = tasks.join_next().await {
         let Ok(slug) = StationSlug::new(member.name) else {
@@ -154,10 +160,13 @@ fn page(title: &str, body: Markup) -> Markup {
 #[public]
 pub async fn console_index(State(state): State<AppState>) -> AutumnResult<Markup> {
     let console = console(&state)?;
-    Ok(page(
-        "Watershed console",
-        console_page(&map_view(&state, &console)),
-    ))
+    // The coverage panel polls itself (Act 3).
+    let body = PreEscaped(format!(
+        "{}{}",
+        console_page(&map_view(&state, &console)).into_string(),
+        crate::drought::panel(&state).into_string()
+    ));
+    Ok(page("Watershed console", body))
 }
 
 /// The map fragment that the console polls.
@@ -253,7 +262,7 @@ pub async fn console_rain(State(state): State<AppState>) -> AutumnResult<Markup>
     let console = console(&state)?;
     let plan = console.plan().clone();
     for slug in console.river.headwaters() {
-        if let Some(member) = plan.member(slug.as_str()) {
+        if let Some(member) = plan.member(&console.supervisor.served_by(slug.as_str())) {
             let sent = within(gauges::send_rain(client(&state, &plan, member), RAIN_MM)).await;
             if sent.is_none() {
                 tracing::warn!(

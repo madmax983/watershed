@@ -285,3 +285,18 @@ pub fn eventually(what: &str, deadline: Duration, ok: impl Fn() -> bool) {
 pub fn port() -> u16 {
     free_port()
 }
+
+impl Station {
+    /// Wait for the process to exit. Returns its exit status, or `None` if
+    /// it still runs at `deadline`.
+    pub fn wait_exit(&mut self, deadline: Duration) -> Option<std::process::ExitStatus> {
+        let end = Instant::now() + deadline;
+        while Instant::now() < end {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+}

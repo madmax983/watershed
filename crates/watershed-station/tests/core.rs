@@ -82,3 +82,14 @@ proptest! {
         prop_assert!(u64::from(level.discharge_lps) >= (u64::from(a) + u64::from(b)).min(u64::from(u32::MAX)));
     }
 }
+
+#[test]
+fn resume_takes_up_a_restored_count_and_never_lowers_it() {
+    let core = station("alder");
+    core.resume(7, 1_234);
+    assert_eq!(core.readings(), 7);
+    assert_eq!(core.level().expect("level").at_ms, 1_234);
+    core.resume(3, 10);
+    assert_eq!(core.readings(), 7, "a smaller count does not lower it");
+    assert_eq!(core.level().expect("level").at_ms, 1_234);
+}

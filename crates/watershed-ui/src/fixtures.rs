@@ -2,13 +2,16 @@
 
 use autumn_ui::AssetUrls;
 use autumn_ui::fixture::{Catalogue, Fixture, Method, MockRequest};
+use basin::coverage::Coverage;
 use basin::ids::StationSlug;
 use basin::lifecycle::StationState;
 use basin::river::River;
 use maud::{Markup, html};
 
-use crate::components::{console_page, gauge_card, river_map, station_document};
-use crate::views::{GaugeView, MapView, ReadingView, Safety, StationView};
+use crate::components::{console_page, coverage_panel, gauge_card, river_map, station_document};
+use crate::views::{
+    CoverageRow, GaugeView, MapView, ReadingView, Safety, StationCoverage, StationView,
+};
 
 fn slug(s: &str) -> StationSlug {
     // The fixture slugs are fixed and valid; the view tests use them.
@@ -72,6 +75,45 @@ pub fn sample_map() -> MapView {
     map
 }
 
+fn row(id: &str, at: &str, stage_cm: u32, coverage: Option<Coverage>) -> CoverageRow {
+    CoverageRow {
+        id: id.into(),
+        at: at.into(),
+        stage_cm,
+        coverage,
+    }
+}
+
+/// Two stations after a takeover: cedar is served by the standby and lost
+/// one pending reading; alder runs as usual.
+#[must_use]
+pub fn sample_coverage() -> Vec<StationCoverage> {
+    vec![
+        StationCoverage {
+            slug: slug("cedar"),
+            served_by: Some("standby".into()),
+            ready: true,
+            rows: vec![
+                row("b2-1", "12:00:09", 90, Some(Coverage::Pending)),
+                row("b2-0", "12:00:07", 88, Some(Coverage::Covered)),
+                row("b1-2", "12:00:03", 86, None),
+                row("b1-1", "12:00:02", 85, Some(Coverage::Stale)),
+                row("b1-0", "12:00:01", 84, Some(Coverage::Stale)),
+            ],
+            lost: 1,
+            broken: 0,
+        },
+        StationCoverage {
+            slug: slug("alder"),
+            served_by: None,
+            ready: true,
+            rows: vec![row("a1-0", "12:00:01", 40, Some(Coverage::Covered))],
+            lost: 0,
+            broken: 0,
+        },
+    ]
+}
+
 fn gauge(_: &dyn AssetUrls) -> Markup {
     sample_station()
         .latest
@@ -95,6 +137,14 @@ fn console(_: &dyn AssetUrls) -> Markup {
     console_page(&sample_map())
 }
 
+fn coverage(_: &dyn AssetUrls) -> Markup {
+    coverage_panel(&sample_coverage())
+}
+
+fn coverage_mock(_: &MockRequest<'_>) -> Markup {
+    coverage_panel(&sample_coverage())
+}
+
 fn map_mock(_: &MockRequest<'_>) -> Markup {
     river_map(&sample_map())
 }
@@ -111,10 +161,23 @@ pub fn register(c: Catalogue) -> Catalogue {
         ))
         .fixture(Fixture::fragment("river-map", "River map", map).group("Basin"))
         .fixture(Fixture::fragment("console-shell", "Console", console).group("Basin"))
+        .fixture(Fixture::fragment("coverage-panel", "Coverage", coverage).group("Basin"))
         .mock(Method::Get, "/console/map", map_mock)
         .mock(Method::Post, "/console/stations/{slug}/kill", map_mock)
         .mock(Method::Post, "/console/stations/{slug}/freeze", map_mock)
         .mock(Method::Post, "/console/stations/{slug}/thaw", map_mock)
         .mock(Method::Post, "/console/stranger", map_mock)
         .mock(Method::Post, "/console/rain", map_mock)
+        .mock(Method::Get, "/console/coverage", coverage_mock)
+        .mock(Method::Post, "/console/flood", coverage_mock)
+        .mock(
+            Method::Post,
+            "/console/stations/{slug}/takeover",
+            coverage_mock,
+        )
+        .mock(
+            Method::Post,
+            "/console/stations/{slug}/giveback",
+            coverage_mock,
+        )
 }

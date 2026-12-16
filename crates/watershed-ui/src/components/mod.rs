@@ -1,11 +1,13 @@
-//! The four components.
+//! The components.
 
 mod console;
+mod coverage;
 mod gauge_card;
 mod river_map;
 mod station_page;
 
 pub use console::console_page;
+pub use coverage::coverage_panel;
 pub use gauge_card::gauge_card;
 pub use river_map::river_map;
 pub use station_page::{station_document, station_page};

@@ -201,3 +201,116 @@ fn env_files_are_owner_only_and_hold_the_plan() {
     let body = std::fs::read_to_string(path).expect("read");
     assert!(body.contains("WATERSHED_SLUG=alder\n"));
 }
+
+/// Act 3: each station keeps its readings in its own fleets, replicated to
+/// one local path, under a slot ownership on its own control database.
+#[test]
+fn a_station_has_two_fleets_replicated_to_the_run_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    let vars = plan.env_for(plan.member("alder").expect("alder"));
+    let data = dir.path().join("data");
+    let control = format!(
+        "sqlite://{}",
+        data.join("alder").join("control.db").display()
+    );
+    assert_eq!(env(&vars, "AUTUMN_DATABASE__URL"), Some(control.as_str()));
+    // Regression: SQLite does not make the directory, and boot failed.
+    assert!(data.join("alder").is_dir(), "the control directory exists");
+    assert_eq!(env(&vars, "AUTUMN_DATABASE__FLEET__MODE"), Some("tenant"));
+    let root = data.join("volumes").join("alder");
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__FLEET__ROOT"),
+        Some(root.join("fleet").display().to_string().as_str())
+    );
+    assert_eq!(
+        env(&vars, "WATERSHED_HYDRO_ROOT"),
+        Some(root.join("hydro").display().to_string().as_str()),
+        "the hydro fleet has its own root"
+    );
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__FLEET__OWNERSHIP__OWNER"),
+        Some("alder")
+    );
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__FLEET__RESTORE_MISSING"),
+        Some("true")
+    );
+    assert_eq!(env(&vars, "AUTUMN_REPLICATION__ENABLED"), Some("true"));
+    assert_eq!(
+        env(&vars, "AUTUMN_REPLICATION__PATH"),
+        Some(data.join("replicas").display().to_string().as_str())
+    );
+    assert_eq!(env(&vars, "AUTUMN_REPLICATION__PREFIX"), Some("alder"));
+    let shutdown: u64 = env(&vars, "AUTUMN_SERVER__SHUTDOWN_TIMEOUT_SECS")
+        .and_then(|v| v.parse().ok())
+        .expect("a shutdown budget");
+    assert!(shutdown >= 5, "the hydro shutdown hook needs time");
+}
+
+#[test]
+fn the_standby_waits_with_no_fleet_and_the_confluence_has_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    for name in ["standby", "confluence"] {
+        let vars = plan.env_for(plan.member(name).expect("member"));
+        assert_eq!(env(&vars, "AUTUMN_DATABASE__FLEET__ROOT"), None, "{name}");
+        assert_eq!(env(&vars, "AUTUMN_REPLICATION__ENABLED"), None, "{name}");
+    }
+    assert_eq!(
+        env(&plan.env_for(plan.stranger()), "AUTUMN_DATABASE__URL"),
+        None
+    );
+}
+
+/// The standby takes over a station: the station's slug, control database
+/// and replica prefix, on the standby's own volume and identity.
+#[test]
+fn a_successor_serves_the_station_from_the_standby_volume() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    let birch = plan.member("birch").expect("birch");
+    let standby = plan.member("standby").expect("standby");
+    let vars = plan.successor_env("birch").expect("birch is a station");
+    let own = plan.env_for(birch);
+    assert_eq!(env(&vars, "WATERSHED_ROLE"), Some("station"));
+    assert_eq!(env(&vars, "WATERSHED_SLUG"), Some("birch"));
+    assert_eq!(
+        env(&vars, "WATERSHED_DOWNSTREAM"),
+        env(&own, "WATERSHED_DOWNSTREAM")
+    );
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__URL"),
+        env(&own, "AUTUMN_DATABASE__URL")
+    );
+    assert_eq!(env(&vars, "AUTUMN_REPLICATION__PREFIX"), Some("birch"));
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__FLEET__OWNERSHIP__OWNER"),
+        Some("standby")
+    );
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__FLEET__RESTORE_MISSING"),
+        Some("true")
+    );
+    let root = dir.path().join("data").join("volumes").join("standby");
+    assert_eq!(
+        env(&vars, "AUTUMN_DATABASE__FLEET__ROOT"),
+        Some(root.join("fleet").display().to_string().as_str())
+    );
+    assert_eq!(
+        env(&vars, "AUTUMN_IROH__SECRET_KEY_PATH"),
+        Some(standby.key_path.display().to_string().as_str()),
+        "the standby keeps its own identity"
+    );
+    assert_eq!(env(&vars, "AUTUMN_CLUSTER__NODE_ID"), Some("standby"));
+    assert_eq!(plan.volume_dir("standby"), root);
+}
+
+#[test]
+fn only_a_station_has_a_successor() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = plan(dir.path());
+    assert!(plan.successor_env("standby").is_none());
+    assert!(plan.successor_env("confluence").is_none());
+    assert!(plan.successor_env("nowhere").is_none());
+}

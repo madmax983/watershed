@@ -74,3 +74,26 @@ fn refusals() {
         Ok(Some(42))
     );
 }
+
+#[test]
+fn the_hydro_root_is_read_when_set() {
+    let s = read(&[
+        ("WATERSHED_SLUG", "alder"),
+        ("WATERSHED_HYDRO_ROOT", "/data/hydro"),
+    ])
+    .expect("valid");
+    assert_eq!(s.hydro_root, Some(std::path::PathBuf::from("/data/hydro")));
+    let s = read(&[("WATERSHED_SLUG", "alder"), ("WATERSHED_HYDRO_ROOT", "")]).expect("valid");
+    assert_eq!(s.hydro_root, None, "empty means the default");
+}
+
+#[test]
+fn a_relative_hydro_root_is_refused() {
+    assert_eq!(
+        read(&[
+            ("WATERSHED_SLUG", "alder"),
+            ("WATERSHED_HYDRO_ROOT", "data/hydro")
+        ]),
+        Err(SettingsError::HydroRoot("data/hydro".into()))
+    );
+}
