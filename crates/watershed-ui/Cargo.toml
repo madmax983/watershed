@@ -1,0 +1,31 @@
+[package]
+name = "watershed-ui"
+description = "Watershed markup: gauge card, station page, river map, console shell, and their fixtures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+# The local fixture preview server. Not for the edge capsule.
+preview = ["autumn-ui/preview"]
+
+[dependencies]
+autumn-ui = { workspace = true }
+maud = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+basin = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[bin]]
+name = "watershed-ui-preview"
+path = "src/bin/preview.rs"
+required-features = ["preview"]
+
+[lints]
+workspace = true
