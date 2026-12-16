@@ -24,3 +24,5 @@ rustc-ice-*.txt
 #.idea/
 crates/watershed-confluence/static/
 .claude/worktrees/
+__pycache__/
+*.pyc

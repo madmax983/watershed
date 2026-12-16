@@ -5837,16 +5837,39 @@ dependencies = [
  "anyhow",
  "autumn-ui",
  "autumn-web",
+ "base64 0.22.1",
  "basin",
+ "hex",
+ "hmac",
  "http",
  "nix 0.29.0",
+ "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
+ "watershed-estuary",
  "watershed-station",
+ "watershed-ui",
+]
+
+[[package]]
+name = "watershed-estuary"
+version = "0.1.0"
+dependencies = [
+ "autumn-edge",
+ "autumn-web",
+ "basin",
+ "maud",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
  "watershed-ui",
 ]
 

@@ -11,7 +11,12 @@ autumn-web.workspace = true
 basin.workspace = true
 watershed-station.workspace = true
 watershed-ui.workspace = true
+watershed-estuary.workspace = true
 autumn-ui.workspace = true
+base64 = "0.22"
+hex = "0.4"
+hmac = "0.13"
+sha2 = "0.11"
 nix.workspace = true
 http = "1"
 serde.workspace = true
@@ -23,7 +28,9 @@ anyhow.workspace = true
 
 [dev-dependencies]
 autumn-web = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
 tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

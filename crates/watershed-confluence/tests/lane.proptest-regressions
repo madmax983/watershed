@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a646f1a90ff2b1d781b50629b4e8a2cd0576ca4d06ad039fc352cf883d7bd2be # shrinks to g = Generated { case: Case { method: "GET", uri: "/me/stations", headers: [("cookie", "autumn.sid=forged; theme=dark")], reader: Some("a") }, station_name: "<", discharge: 0 }
