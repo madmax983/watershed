@@ -26,3 +26,4 @@ crates/watershed-confluence/static/
 .claude/worktrees/
 __pycache__/
 *.pyc
+.watershed/

@@ -90,3 +90,23 @@ proptest! {
         let _ = parse(&format!("## Coverage\n\n| # | a |\n|---|---|\n{s}"));
     }
 }
+
+/// The repository's own `PITCH.md` covers all 62 entries, each with a
+/// drill check name of the form `stage.name`.
+#[test]
+fn the_pitch_covers_all_62_entries() {
+    let md = include_str!("../../../PITCH.md");
+    let matrix = parse(md).expect("PITCH.md parses");
+    matrix.validate(62).expect("62 rows");
+    let names: Vec<&str> = matrix.checks().collect();
+    assert_eq!(names.len(), 62, "every row names a check");
+    for name in names {
+        let (stage, check) = name.split_once('.').expect("stage.name");
+        let ok = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        assert!(ok(stage) && ok(check), "bad check name {name}");
+    }
+}

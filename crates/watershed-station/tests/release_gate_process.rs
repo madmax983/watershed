@@ -38,6 +38,7 @@ impl Station {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("WATERSHED_ROLE", "station")
             .env("WATERSHED_SLUG", "upper-ford")
+            .env("WATERSHED_PARENT_PID", std::process::id().to_string())
             .env("AUTUMN_LOG__FORMAT", "Json")
             .env("AUTUMN_SERVER__UNIX_SOCKET", &socket)
             .stdout(Stdio::from(File::create(&log).expect("a log file")))
@@ -96,6 +97,14 @@ impl Station {
             std::thread::sleep(Duration::from_millis(50));
         }
         read_lines(&self.log)
+    }
+}
+
+impl Drop for Station {
+    /// A failed test must not leave the station running.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

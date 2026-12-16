@@ -27,7 +27,7 @@ pub fn styled_reading(_: &dyn AssetUrls) -> Markup {
 
 /// A control whose URL no mock route answers.
 pub fn unanswered_control(_: &dyn AssetUrls) -> Markup {
-    html! { button class="control" hx-post="/console/flood" { "Flood" } }
+    html! { button class="control" hx-post="/console/drain" { "Drain" } }
 }
 
 /// A link to a stylesheet that does not exist.

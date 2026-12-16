@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import re
 import pkgutil
 import sys
 import time
@@ -21,6 +22,39 @@ STAGE_MODULES = sorted(
     m.name for m in pkgutil.iter_modules([str(Path(__file__).parent)])
     if m.name not in ("core", "__main__")
 )
+
+
+PITCH_CHECK = re.compile(r"check: `?([a-z0-9_]+\.[a-z0-9_]+)`?")
+
+
+def pitch_checks() -> dict[str, list[int]]:
+    """Each check that PITCH.md names, with its row numbers."""
+    named: dict[str, list[int]] = {}
+    for line in (core.ROOT / "PITCH.md").read_text().splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 5 and cells[0].isdigit():
+            found = PITCH_CHECK.search(cells[4])
+            if found:
+                named.setdefault(found.group(1), []).append(int(cells[0]))
+    return named
+
+
+def matrix_result(results: list[core.Result], full: bool) -> core.Result:
+    """R11: every check that PITCH.md names ran and passed.
+
+    In a partial run, only the named checks that ran are judged.
+    """
+    status = {r.name: r.status for r in results}
+    named = pitch_checks()
+    bad = [f"{name} (rows {rows}): {status.get(name, 'did not run')}"
+           for name, rows in sorted(named.items())
+           if (full or name in status) and status.get(name) != "pass"]
+    rows = sum(len(r) for r in named.values())
+    if bad:
+        return core.Result("matrix.pitch_checks_passed", "fail", "; ".join(bad))
+    judged = sum(1 for n in named if n in status)
+    return core.Result("matrix.pitch_checks_passed", "pass",
+                       f"{rows} rows; {judged} of {len(named)} named checks ran and passed")
 
 
 def main() -> int:
@@ -64,6 +98,10 @@ def main() -> int:
     finally:
         if ctx.basin is not None:
             ctx.basin.stop()
+    results.append(matrix_result(results, full=not args.stage and not args.skip_stage))
+    print(f"{results[-1].status.upper():4}  {results[-1].name}", flush=True)
+    if results[-1].status != "pass":
+        print("      " + results[-1].detail, flush=True)
     out = core.TARGET / "drill" / "results.json"
     out.write_text(json.dumps([r.__dict__ for r in results], indent=2))
     counts = {s: sum(r.status == s for r in results) for s in ("pass", "fail", "skip")}

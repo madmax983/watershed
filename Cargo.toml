@@ -68,3 +68,10 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 expect_used = "warn"
+
+# Test binaries link Autumn. Full debug info makes each one near 1 GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

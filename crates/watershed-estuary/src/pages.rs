@@ -17,6 +17,7 @@ use crate::{station_key, station_path};
 /// that is not a slug gets 404 and reads no key.
 #[get("/s/{slug}")]
 #[edge(needs(kv))]
+#[cfg_attr(not(target_arch = "wasm32"), autumn_web::public)]
 pub async fn station_page(
     Path(slug): Path<String>,
     cache: EdgeCache,
@@ -36,9 +37,11 @@ pub async fn station_page(
 /// The reader's own page: who the claims name, and a link to each station.
 ///
 /// The edge host gives the claims from a live session record. Without
-/// claims the capsule declines and the origin answers.
+/// claims the capsule declines and the origin answers. The route is open:
+/// the identity extractor, not a guard, refuses a request with no claims.
 #[get("/me/stations")]
 #[edge(needs(identity))]
+#[cfg_attr(not(target_arch = "wasm32"), autumn_web::public)]
 pub async fn me_stations(identity: EdgeIdentity, assets: EdgeAssets) -> Html<String> {
     let river = River::watershed();
     let roles: Vec<&str> = identity.roles().iter().map(EdgeRole::as_str).collect();

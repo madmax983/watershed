@@ -82,7 +82,8 @@ fn a_mock_route_answers_the_console_controls() {
     assert!(body(&map).contains("river-map"), "{}", body(&map));
     let kill = handle("POST", "/console/stations/cedar/kill");
     assert_eq!(kill.status, 200);
-    assert_eq!(handle("POST", "/console/flood").status, 404);
+    assert_eq!(handle("POST", "/console/flood").status, 200);
+    assert_eq!(handle("POST", "/console/drain").status, 404);
 }
 
 #[test]

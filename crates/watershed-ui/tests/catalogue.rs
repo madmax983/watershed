@@ -145,11 +145,11 @@ fn an_inline_style_fails_the_check() {
 
 #[test]
 fn an_unanswered_control_fails_the_check() {
-    let problems = seeded_problems("flood-control", seeded::unanswered_control);
+    let problems = seeded_problems("drain-control", seeded::unanswered_control);
     assert!(
         problems.iter().any(|p| matches!(
             p,
-            Problem::Unanswered(Source::Fixture(id), _, url) if id == "flood-control" && url == "/console/flood"
+            Problem::Unanswered(Source::Fixture(id), _, url) if id == "drain-control" && url == "/console/drain"
         )),
         "{}",
         check::report(&problems)
