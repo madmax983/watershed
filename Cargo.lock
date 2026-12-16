@@ -5918,9 +5918,11 @@ version = "0.1.0"
 dependencies = [
  "autumn-web",
  "basin",
+ "maud",
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

@@ -5,6 +5,7 @@
 //! and sends its discharge downstream with a wire client.
 
 pub mod api;
+pub mod canary;
 pub mod core;
 pub mod settings;
 
@@ -43,7 +44,7 @@ pub fn app(settings: Settings) -> AppBuilder {
         downstream: settings.downstream,
         ..Wiring::default()
     };
-    autumn_web::app()
+    canary::mount(autumn_web::app())
         .routes(routes![
             api::level,
             api::report_flow,
