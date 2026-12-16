@@ -3,8 +3,10 @@
 Each Bug and Claim finding in [`FINDINGS.md`](../../FINDINGS.md) has one draft
 here. R12 asks for an upstream issue for each failed claim.
 
-Status: drafts. None is filed yet. Filing needs the maintainer's account on
-the Autumn tracker. When an issue is filed, put its link in the Issue column.
+Status: none of the 24 drafts is filed. GitHub access in this build is
+scoped to the Watershed repository, so it cannot open an issue on the Autumn
+tracker. Filing needs the maintainer's account. When an issue is filed, put
+its link in the Issue column.
 Design and Note findings get no draft: they are not defects in Autumn.
 
 | Finding | Kind | Draft | Issue |

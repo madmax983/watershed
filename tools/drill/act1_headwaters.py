@@ -12,10 +12,9 @@ import tempfile
 from pathlib import Path
 
 from .core import (ROOT, SKIP, TARGET, autumn, cargo, check, clean_env, free_port, http,
-                   port_is_free, run, spawn, stop, wait_for)
+                   port_is_free, registry_crate, run, spawn, stop, wait_for)
 
-REGISTRY = Path.home() / ".cargo" / "registry" / "src" / "index.crates.io-1949cf8c6b5b557f"
-AUTUMN_UI_SRC = REGISTRY / "autumn-ui-0.12.0"
+AUTUMN_UI_SRC = registry_crate("autumn-ui-0.12.0")
 HEADWATERS = ROOT / "crates" / "watershed-headwaters"
 FIXTURES = ["gauge-card", "station-page", "station-page-empty", "river-map", "console-shell"]
 DEV_UI_ADDR = "127.0.0.1:7879"  # [dev] ui_addr in crates/watershed-headwaters/autumn.toml

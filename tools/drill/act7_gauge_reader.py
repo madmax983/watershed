@@ -184,72 +184,80 @@ def drill_real_process(ctx):
     binary = cargo_bin(PKG, PKG)
     work = scratch()
     ada_token, mallory_token, desk_key = (secrets.token_hex(16) for _ in range(3))
-    ada, mallory = f"Bearer {ada_token}", f"Bearer {mallory_token}"
     callers = f"ada={ada_token},mallory={mallory_token}"
     hydrologists = f"grace={desk_key}"
     a = Reader(binary, work / "a", callers, hydrologists)
-    b = Reader(binary, work / "b", callers, hydrologists)
-    steps = []
     try:
-        unknown = a.call("Bearer ada", "calibrate_gauge", _args(200))
-        steps.append(f"caller 'Bearer ada' (a name, no token): isError={unknown.get('result', {}).get('isError')}")
-        if unknown.get("result", {}).get("isError") is not True:
-            return False, "\n".join(steps)
-        first = a.call(ada, "calibrate_gauge", _args(200))
-        result = first.get("result", {})
-        if result.get("resultType") != "input_required":
-            return False, f"round 1 did not pause: {first}"
-        modes = {k: v["params"]["mode"] for k, v in result["inputRequests"].items()}
-        steps.append(f"round 1: input_required {modes}")
-        state = result["requestState"]
-        url = result["inputRequests"]["sign_off"]["params"]["url"]
-        path = url.removeprefix(f"http://{a.addr}")
-        for label, body in [("the URL alone", ""), ("the caller token as key", f"desk_key={ada_token}")]:
-            status, _, _ = http("POST", a.addr, path, body, headers={**FORM, "authorization": ada})
-            steps.append(f"agent sign-off with {label}: {status}")
-            if status != 401:
-                return False, "\n".join(steps)
-        status, _, page = http("POST", a.addr, path, f"desk_key={desk_key}", headers=FORM)
-        steps.append(f"hydrologist sign-off POST {path[:20]}...: {status}")
-        if status != 200 or b"grace" not in page:
-            return False, "\n".join(steps)
-        mid = len(state) // 2
-        token = state[:mid] + ("B" if state[mid] == "A" else "A") + state[mid + 1:]
-        refusals = {
-            "another caller": (a.call(mallory, "calibrate_gauge", _args(200), _answers(state)),
-                               "belongs to another call"),
-            "another tool": (a.call(ada, "read_gauge", {"station": "upper-ford"}, _answers(state)),
-                             "belongs to another call"),
-            "other arguments": (a.call(ada, "calibrate_gauge", _args(201), _answers(state)),
-                                "belongs to another call"),
-            "a tampered seal": (a.call(ada, "calibrate_gauge", _args(200), _answers(token)),
-                                "the seal does not open"),
-            "another process": (b.call(ada, "calibrate_gauge", _args(200), _answers(state)),
-                                "the seal does not open"),
-        }
-        for label, (out, why) in refusals.items():
-            ok = _refused(out, why)
-            steps.append(f"replay with {label}: {'refused -32602' if ok else out}")
-            if not ok:
-                return False, "\n".join(steps)
-        done = a.call(ada, "calibrate_gauge", _args(200), _answers(state))
-        text = done.get("result", {}).get("content", [{}])[0].get("text", "{}")
-        calibration = json.loads(text)
-        steps.append(f"retry: {done.get('result', {}).get('resultType')} {calibration}")
-        if calibration.get("corrected_cm") != 191 or calibration.get("signed_off_by") != "grace":
-            return False, "\n".join(steps)
-        status, _, body = http("POST", a.addr, "/api/stations/upper-ford/calibrate",
-                               json.dumps({"observed_cm": 200}))
-        steps.append(f"direct HTTP with no token: {status}")
-        if status != 401:
-            return False, "\n".join(steps)
-        status, _, body = http("POST", a.addr, "/api/stations/upper-ford/calibrate",
-                               json.dumps({"observed_cm": 200}), headers={"authorization": ada})
-        steps.append(f"direct HTTP with a token: {status} {body[:60]!r}")
-        if status != 428 or b"requestState" in body or b"/sign-off/" in body:
-            return False, "\n".join(steps)
-        steps.append("expiry: covered by calibrate.rs with a TickingClock; AppBuilder has no clock hook")
-        return True, "entry 8, R10, I-8\n" + "\n".join(steps)
+        b = Reader(binary, work / "b", callers, hydrologists)
+        try:
+            return _drill(a, b, ada_token, mallory_token, desk_key)
+        finally:
+            b.stop()
     finally:
         a.stop()
-        b.stop()
+
+
+def _drill(a: Reader, b: Reader, ada_token: str, mallory_token: str, desk_key: str):
+    """The steps of drill_real_process, on two running readers."""
+    ada, mallory = f"Bearer {ada_token}", f"Bearer {mallory_token}"
+    steps = []
+    unknown = a.call("Bearer ada", "calibrate_gauge", _args(200))
+    steps.append(f"caller 'Bearer ada' (a name, no token): isError={unknown.get('result', {}).get('isError')}")
+    if unknown.get("result", {}).get("isError") is not True:
+        return False, "\n".join(steps)
+    first = a.call(ada, "calibrate_gauge", _args(200))
+    result = first.get("result", {})
+    if result.get("resultType") != "input_required":
+        return False, f"round 1 did not pause: {first}"
+    modes = {k: v["params"]["mode"] for k, v in result["inputRequests"].items()}
+    steps.append(f"round 1: input_required {modes}")
+    state = result["requestState"]
+    url = result["inputRequests"]["sign_off"]["params"]["url"]
+    path = url.removeprefix(f"http://{a.addr}")
+    for label, body in [("the URL alone", ""), ("the caller token as key", f"desk_key={ada_token}")]:
+        status, _, _ = http("POST", a.addr, path, body, headers={**FORM, "authorization": ada})
+        steps.append(f"agent sign-off with {label}: {status}")
+        if status != 401:
+            return False, "\n".join(steps)
+    status, _, page = http("POST", a.addr, path, f"desk_key={desk_key}", headers=FORM)
+    steps.append(f"hydrologist sign-off POST {path[:20]}...: {status}")
+    if status != 200 or b"grace" not in page:
+        return False, "\n".join(steps)
+    mid = len(state) // 2
+    token = state[:mid] + ("B" if state[mid] == "A" else "A") + state[mid + 1:]
+    refusals = {
+        "another caller": (a.call(mallory, "calibrate_gauge", _args(200), _answers(state)),
+                           "belongs to another call"),
+        "another tool": (a.call(ada, "read_gauge", {"station": "upper-ford"}, _answers(state)),
+                         "belongs to another call"),
+        "other arguments": (a.call(ada, "calibrate_gauge", _args(201), _answers(state)),
+                            "belongs to another call"),
+        "a tampered seal": (a.call(ada, "calibrate_gauge", _args(200), _answers(token)),
+                            "the seal does not open"),
+        "another process": (b.call(ada, "calibrate_gauge", _args(200), _answers(state)),
+                            "the seal does not open"),
+    }
+    for label, (out, why) in refusals.items():
+        ok = _refused(out, why)
+        steps.append(f"replay with {label}: {'refused -32602' if ok else out}")
+        if not ok:
+            return False, "\n".join(steps)
+    done = a.call(ada, "calibrate_gauge", _args(200), _answers(state))
+    text = done.get("result", {}).get("content", [{}])[0].get("text", "{}")
+    calibration = json.loads(text)
+    steps.append(f"retry: {done.get('result', {}).get('resultType')} {calibration}")
+    if calibration.get("corrected_cm") != 191 or calibration.get("signed_off_by") != "grace":
+        return False, "\n".join(steps)
+    status, _, body = http("POST", a.addr, "/api/stations/upper-ford/calibrate",
+                           json.dumps({"observed_cm": 200}))
+    steps.append(f"direct HTTP with no token: {status}")
+    if status != 401:
+        return False, "\n".join(steps)
+    status, _, body = http("POST", a.addr, "/api/stations/upper-ford/calibrate",
+                           json.dumps({"observed_cm": 200}), headers={"authorization": ada})
+    steps.append(f"direct HTTP with a token: {status} {body[:60]!r}")
+    if status != 428 or b"requestState" in body or b"/sign-off/" in body:
+        return False, "\n".join(steps)
+    steps.append("expiry: covered by calibrate.rs with a TickingClock; AppBuilder has no clock hook")
+    return True, "entry 8, R10, I-8\n" + "\n".join(steps)
+

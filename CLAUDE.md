@@ -38,8 +38,20 @@ python3 -m tools.drill --stage act2
 ```
 
 ```bash
+python3 -m unittest discover -s tools/tests -t .
+```
+
+```bash
 ./verify.sh --quick
 ```
+
+```bash
+tools/basin.sh
+```
+
+`tools/basin.sh` starts the basin (R1). `./verify.sh` with no flag also runs
+the drill (step 6), the Durable Object stage and the PITCH matrix over both
+drill runs (step 7, R11).
 
 ## Traps
 

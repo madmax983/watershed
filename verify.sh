@@ -33,7 +33,9 @@ skip() { # skip <number> <name> <reason>
   RESULTS+=("SKIP  [$1] $2 ($3)")
 }
 
-have() { command -v "$1" >/dev/null 2>&1; }
+# have <program>: true when <program> is on PATH. `type -P` finds programs
+# only, never a function of this script (such as verus).
+have() { type -P "$1" >/dev/null 2>&1; }
 
 # drill_step <number> <name> <results file> <command...>: a step that runs
 # the drill. When checks skipped, PASS becomes PART with their names.
@@ -63,7 +65,7 @@ lints() {
 }
 
 tool_tests() {
-  python3 -m unittest tools.tests.test_drill
+  python3 -m unittest discover -s tools/tests -t .
 }
 
 tests() {

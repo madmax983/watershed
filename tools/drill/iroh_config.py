@@ -17,11 +17,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .core import (SKIP, TARGET, autumn, cargo, check, clean_env, free_port, http, run,
-                   unix_http, wait_for)
+from .core import (SKIP, TARGET, autumn, cargo, check, clean_env, free_port, http,
+                   registry_crate, run, unix_http, wait_for)
 
-REGISTRY = Path.home() / ".cargo" / "registry" / "src" / "index.crates.io-1949cf8c6b5b557f"
-AUTUMN_WEB_SRC = REGISTRY / "autumn-web-0.12.0"
+AUTUMN_WEB_SRC = registry_crate("autumn-web-0.12.0")
 # The CLI crate is installed, not in the registry; read from its 0.12.0 source.
 NO_FEATURE_CITE = ("autumn-cli 0.12.0 src/iroh.rs:40 NO_FEATURE; returned at :270 (run, every iroh command) "
                    "and :343 (local_url, iroh:// URLs) without the `iroh` feature")
