@@ -14,6 +14,11 @@ use basin::ids::StationSlug;
 use serde::{Deserialize, Serialize};
 
 use crate::core::StationCore;
+use crate::fleets::Storage;
+use crate::store::{NewReading, ReadingStore, StoredReading};
+
+/// The most readings one coverage report lists, newest last.
+pub const COVERAGE_LIMIT: u32 = 500;
 
 /// Name of the cluster counter that holds the basin total.
 pub const BASIN_TOTAL: &str = "basin_readings";
@@ -96,6 +101,42 @@ fn count_reading(state: &AppState) {
     }
 }
 
+/// The store, when this station keeps its readings in fleets.
+///
+/// # Errors
+///
+/// 503 while the fleets are set but their databases are not open yet.
+fn ready_store(state: &AppState) -> AutumnResult<Option<Arc<ReadingStore>>> {
+    let Some(storage) = state.extension::<Storage>() else {
+        return Ok(None);
+    };
+    if !storage.wanted() {
+        return Ok(None);
+    }
+    storage.store().map(Some).ok_or_else(|| {
+        AutumnError::service_unavailable_msg(format!(
+            "the reading store is not ready: {}",
+            storage.last_error().unwrap_or_default()
+        ))
+    })
+}
+
+/// Keep a committed level in the fleets. The reading is acknowledged only
+/// once both fleets hold it.
+async fn keep(store: Option<&ReadingStore>, level: &Level) -> AutumnResult<()> {
+    if let Some(store) = store {
+        store
+            .commit(NewReading {
+                stage_cm: level.stage_cm,
+                discharge_lps: level.discharge_lps,
+                at_ms: level.at_ms,
+            })
+            .await
+            .map_err(|e| AutumnError::service_unavailable_msg(e.to_string()))?;
+    }
+    Ok(())
+}
+
 wire_client! { name = DownstreamClient, endpoints = [report_flow_endpoint] }
 
 /// Send this station's discharge to the next station downstream.
@@ -152,9 +193,11 @@ pub async fn report_flow(
     State(state): State<AppState>,
     Json(report): Json<FlowReport>,
 ) -> AutumnResult<Json<Level>> {
+    let store = ready_store(&state)?;
     let level = core(&state)?
         .inflow(report.from, report.discharge_lps, now_ms())
         .ok_or_else(not_a_station)?;
+    keep(store.as_deref(), &level).await?;
     count_reading(&state);
     send_downstream(&state);
     Ok(Json(level))
@@ -173,9 +216,11 @@ pub async fn rain(
     State(state): State<AppState>,
     Json(rain): Json<Rain>,
 ) -> AutumnResult<Json<Level>> {
+    let store = ready_store(&state)?;
     let level = core(&state)?
         .rain(rain.mm, now_ms())
         .ok_or_else(not_a_station)?;
+    keep(store.as_deref(), &level).await?;
     count_reading(&state);
     send_downstream(&state);
     Ok(Json(level))
@@ -261,4 +306,148 @@ pub async fn dial(
         },
     };
     Ok(Json(result))
+}
+
+/// A replica bound: every commit to the file after `since_ns` and at or
+/// before `through_ns`, under `epoch`, is in the replica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, WireShape)]
+pub struct BoundView {
+    /// When this process started to replicate the file, in Unix ns.
+    pub since_ns: i64,
+    /// The last instant shipped, in Unix ns.
+    pub through_ns: i64,
+    /// The epoch of the bound. `0`: no ownership.
+    pub epoch: u64,
+}
+
+impl BoundView {
+    fn of(bound: autumn_web::db::fleet_replication::ReplicaBound) -> Option<Self> {
+        Some(Self {
+            since_ns: crate::store::unix_ns(bound.since())?,
+            through_ns: crate::store::unix_ns(bound.through())?,
+            epoch: bound.epoch().map_or(0, autumn_web::lock::FencingToken::get),
+        })
+    }
+}
+
+/// One reading and what the replica bound says about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, WireShape)]
+pub struct ReadingCoverage {
+    /// The reading id. It is unique across takeovers.
+    pub id: String,
+    /// Stage, in centimetres.
+    pub stage_cm: u32,
+    /// Discharge, in litres per second.
+    pub discharge_lps: u32,
+    /// When the station took the reading, in Unix milliseconds.
+    pub at_ms: u64,
+    /// The epoch of the database that took it.
+    pub epoch: u64,
+    /// When the commit returned, in Unix ns.
+    pub committed_at_ns: Option<i64>,
+    /// `covered`, `pending` or `stale`.
+    pub coverage: String,
+}
+
+/// A station's readings and their coverage (entry 28).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, WireShape)]
+pub struct CoverageReport {
+    /// The station.
+    #[wire(type = "string")]
+    pub station: StationSlug,
+    /// Whether the readings are in fleets and the databases are open.
+    pub ready: bool,
+    /// Why the store is not ready, or empty.
+    pub detail: String,
+    /// Readings in the readings database.
+    pub total: u64,
+    /// Samples in the hydro database.
+    pub hydro_rows: u64,
+    /// The bound of the readings database, once a tick proved it.
+    pub bound: Option<BoundView>,
+    /// The bound of the hydro database, once a ship proved it.
+    pub hydro_bound: Option<BoundView>,
+    /// The newest readings, oldest first, at most [`COVERAGE_LIMIT`].
+    pub readings: Vec<ReadingCoverage>,
+}
+
+/// The word for a coverage answer.
+#[must_use]
+pub const fn coverage_word(coverage: basin::coverage::Coverage) -> &'static str {
+    match coverage {
+        basin::coverage::Coverage::Covered => "covered",
+        basin::coverage::Coverage::Pending => "pending",
+        basin::coverage::Coverage::Stale => "stale",
+    }
+}
+
+fn reading_coverage(store: &ReadingStore, r: &StoredReading) -> ReadingCoverage {
+    ReadingCoverage {
+        id: r.id.to_string(),
+        stage_cm: r.stage_cm,
+        discharge_lps: r.discharge_lps,
+        at_ms: r.at_ms,
+        epoch: r.epoch,
+        committed_at_ns: r.committed_at_ns,
+        coverage: coverage_word(store.coverage(r)).to_owned(),
+    }
+}
+
+/// Each reading with its coverage under the current replica bound.
+///
+/// # Errors
+///
+/// 404 if this process is not a station; 503 if a database fails.
+#[endpoint(service = "station")]
+#[get("/coverage")]
+#[public]
+pub async fn coverage(State(state): State<AppState>) -> AutumnResult<Json<CoverageReport>> {
+    let core = core(&state)?;
+    let station = core.role().slug().cloned().ok_or_else(not_a_station)?;
+    let storage = state.extension::<Storage>();
+    let Some(store) = storage.as_ref().and_then(|s| s.store()) else {
+        let detail = storage.as_ref().map_or_else(
+            || "this station keeps no fleets".to_owned(),
+            |s| {
+                if s.wanted() {
+                    s.last_error()
+                        .unwrap_or_else(|| "opening the databases".to_owned())
+                } else {
+                    "this station keeps no fleets".to_owned()
+                }
+            },
+        );
+        return Ok(Json(CoverageReport {
+            station,
+            ready: false,
+            detail,
+            total: 0,
+            hydro_rows: 0,
+            bound: None,
+            hydro_bound: None,
+            readings: Vec::new(),
+        }));
+    };
+    let unavailable =
+        |e: crate::store::StoreError| AutumnError::service_unavailable_msg(e.to_string());
+    // Read the bound before the rows: a row read later is never judged by
+    // an older bound than its own commit.
+    let bound = store.bound().and_then(BoundView::of);
+    let hydro_bound = store.hydro_bound().and_then(BoundView::of);
+    let all = store.readings().await.map_err(unavailable)?;
+    let hydro_rows = store.samples().await.map_err(unavailable)?.len();
+    let skip = all.len().saturating_sub(COVERAGE_LIMIT as usize);
+    Ok(Json(CoverageReport {
+        station,
+        ready: true,
+        detail: String::new(),
+        total: u64::try_from(all.len()).unwrap_or(u64::MAX),
+        hydro_rows: u64::try_from(hydro_rows).unwrap_or(u64::MAX),
+        bound,
+        hydro_bound,
+        readings: all[skip..]
+            .iter()
+            .map(|r| reading_coverage(&store, r))
+            .collect(),
+    }))
 }

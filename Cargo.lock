@@ -5931,11 +5931,14 @@ version = "0.1.0"
 dependencies = [
  "autumn-web",
  "basin",
+ "diesel",
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

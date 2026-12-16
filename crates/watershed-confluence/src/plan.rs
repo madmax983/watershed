@@ -20,6 +20,14 @@ pub const PUSH_INTERVAL_MS: u64 = 250;
 pub const SUSPICION_TIMEOUT_MS: u64 = 1_500;
 /// Log filter for every process. `autumn_web::iroh=debug` shows refusals.
 pub const LOG_LEVEL: &str = "info,autumn_web::iroh=debug";
+/// The slot lease, in seconds. A standby serves a dead station's slots
+/// at most `LEASE_SECS * 4 / 3` after its last renew.
+pub const LEASE_SECS: u64 = 3;
+/// The replication RPO, in seconds. The ship interval is half of it.
+pub const RPO_SECS: u64 = 2;
+/// The shutdown budget, in seconds. The dev profile gives one second,
+/// too short for the hydro fleet's shutdown hook.
+pub const SHUTDOWN_TIMEOUT_SECS: u64 = 10;
 
 /// What one process is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +114,10 @@ impl Plan {
         std::fs::create_dir_all(&keys)?;
         std::fs::create_dir_all(run_dir.join("sock"))?;
         std::fs::create_dir_all(run_dir.join("logs"))?;
+        // SQLite does not make the directory of a control database.
+        for slug in river.topo_order() {
+            std::fs::create_dir_all(run_dir.join("data").join(slug.as_str()))?;
+        }
         let mut kinds: Vec<(String, MemberKind)> = river
             .topo_order()
             .iter()
@@ -185,6 +197,103 @@ impl Plan {
     #[must_use]
     pub fn run_dir(&self) -> &Path {
         &self.run_dir
+    }
+
+    /// Where the stations keep their data: control databases, volumes and
+    /// the replica.
+    #[must_use]
+    pub fn data_dir(&self) -> PathBuf {
+        self.run_dir.join("data")
+    }
+
+    /// The volume of one process: its two fleet roots.
+    #[must_use]
+    pub fn volume_dir(&self, name: &str) -> PathBuf {
+        self.data_dir().join("volumes").join(name)
+    }
+
+    /// The `[replication] path`: one local replica for the whole basin.
+    #[must_use]
+    pub fn replica_dir(&self) -> PathBuf {
+        self.data_dir().join("replicas")
+    }
+
+    /// The control database of a station. It holds the slot ownership, so
+    /// the station and its successor share it.
+    #[must_use]
+    pub fn control_url(&self, slug: &str) -> String {
+        format!(
+            "sqlite://{}",
+            self.data_dir().join(slug).join("control.db").display()
+        )
+    }
+
+    /// The fleet and replication variables of station `slug`, served from
+    /// the volume of process `owner`.
+    fn fleet_vars(&self, slug: &str, owner: &str) -> Vec<(&'static str, String)> {
+        let volume = self.volume_dir(owner);
+        vec![
+            ("AUTUMN_DATABASE__URL", self.control_url(slug)),
+            ("AUTUMN_DATABASE__FLEET__MODE", "tenant".to_owned()),
+            (
+                "AUTUMN_DATABASE__FLEET__ROOT",
+                volume.join("fleet").display().to_string(),
+            ),
+            (
+                "AUTUMN_DATABASE__FLEET__CREATE_ON_DEMAND",
+                "true".to_owned(),
+            ),
+            // A volume that lost its file restores it from the replica.
+            ("AUTUMN_DATABASE__FLEET__RESTORE_MISSING", "true".to_owned()),
+            ("AUTUMN_DATABASE__FLEET__OWNERSHIP__OWNER", owner.to_owned()),
+            (
+                "AUTUMN_DATABASE__FLEET__OWNERSHIP__LEASE_SECS",
+                LEASE_SECS.to_string(),
+            ),
+            ("AUTUMN_REPLICATION__ENABLED", "true".to_owned()),
+            (
+                "AUTUMN_REPLICATION__PATH",
+                self.replica_dir().display().to_string(),
+            ),
+            ("AUTUMN_REPLICATION__RPO_SECS", RPO_SECS.to_string()),
+            ("AUTUMN_REPLICATION__PREFIX", slug.to_owned()),
+            (
+                "AUTUMN_SERVER__SHUTDOWN_TIMEOUT_SECS",
+                SHUTDOWN_TIMEOUT_SECS.to_string(),
+            ),
+            (
+                watershed_station::settings::HYDRO_ROOT_VAR,
+                volume.join("hydro").display().to_string(),
+            ),
+        ]
+    }
+
+    /// The variables of the standby when it takes over station `slug`.
+    ///
+    /// The standby keeps its own identity and volume. It takes the
+    /// station's name, downstream, control database and replica prefix.
+    /// `None` when `slug` is not a station.
+    #[must_use]
+    pub fn successor_env(&self, slug: &str) -> Option<Vec<(String, String)>> {
+        let station = self.stations().find(|m| m.name == slug)?.clone();
+        let standby = self.member("standby")?;
+        let own = self.env_for(&station);
+        let mut vars: Vec<(String, String)> = self
+            .env_for(standby)
+            .into_iter()
+            .filter(|(k, _)| k != "WATERSHED_ROLE")
+            .collect();
+        vars.push(("WATERSHED_ROLE".to_owned(), "station".to_owned()));
+        vars.push(("WATERSHED_SLUG".to_owned(), slug.to_owned()));
+        if let Some((k, v)) = own.iter().find(|(k, _)| k == "WATERSHED_DOWNSTREAM") {
+            vars.push((k.clone(), v.clone()));
+        }
+        vars.extend(
+            self.fleet_vars(slug, &standby.name)
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v)),
+        );
+        Some(vars)
     }
 
     /// The log file of a process.
@@ -315,6 +424,7 @@ impl Plan {
                 {
                     vars.push(("WATERSHED_DOWNSTREAM", self.iroh_url(down)));
                 }
+                vars.extend(self.fleet_vars(slug.as_str(), &member.name));
             }
             MemberKind::Standby => vars.push(("WATERSHED_ROLE", "standby".to_owned())),
             MemberKind::Stranger => vars.push(("WATERSHED_ROLE", "stranger".to_owned())),

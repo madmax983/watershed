@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -13,6 +14,12 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::plan::{MemberKind, Plan};
+
+/// The name of the standby process.
+pub const STANDBY: &str = "standby";
+
+/// How long a graceful stop may take before SIGKILL.
+pub const GRACEFUL_STOP: Duration = Duration::from_secs(30);
 
 /// A supervisor error.
 #[derive(Debug, Error)]
@@ -34,6 +41,18 @@ pub enum SupervisorError {
         /// The cause.
         source: std::io::Error,
     },
+    /// The name is not a station.
+    #[error("{0} is not a station")]
+    NotAStation(String),
+    /// The station still runs: a takeover would make two owners.
+    #[error("{0} still runs; kill it before a takeover")]
+    StillRunning(String),
+    /// The standby serves another station already.
+    #[error("the standby serves {0} already")]
+    StandbyBusy(String),
+    /// The standby does not serve this station.
+    #[error("the standby does not serve {0}")]
+    NotTakenOver(String),
     /// A signal could not be sent.
     #[error("{name}: signal failed: {source}")]
     Signal {
@@ -50,6 +69,8 @@ pub struct Supervisor {
     plan: Plan,
     station_bin: PathBuf,
     children: Mutex<BTreeMap<String, Child>>,
+    /// Stations a standby took over: station slug to process name.
+    serving: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 impl Supervisor {
@@ -60,6 +81,7 @@ impl Supervisor {
             plan,
             station_bin,
             children: Mutex::new(BTreeMap::new()),
+            serving: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -101,6 +123,20 @@ impl Supervisor {
         if member.kind == MemberKind::Confluence {
             return Err(SupervisorError::Confluence);
         }
+        if let MemberKind::Station(slug) = &member.kind
+            && let Some(by) = self.successor_of(slug.as_str())
+        {
+            return Err(SupervisorError::StandbyBusy(format!("{slug} (as {by})")));
+        }
+        self.spawn(name, self.plan.env_for(member)).await
+    }
+
+    /// Start process `name` with `vars`. A process that runs is left alone.
+    async fn spawn(&self, name: &str, vars: Vec<(String, String)>) -> Result<(), SupervisorError> {
+        let member = self
+            .plan
+            .member(name)
+            .ok_or_else(|| SupervisorError::Unknown(name.to_owned()))?;
         let mut children = self.children.lock().await;
         if let Some(child) = children.get_mut(name)
             && matches!(child.try_wait(), Ok(None))
@@ -129,7 +165,7 @@ impl Supervisor {
                 cmd.env_remove(key);
             }
         }
-        cmd.envs(self.plan.env_for(member))
+        cmd.envs(vars)
             .env(
                 watershed_station::settings::PARENT_VAR,
                 std::process::id().to_string(),
@@ -204,6 +240,126 @@ impl Supervisor {
     /// Returns a [`SupervisorError`] if the process is not running.
     pub async fn thaw(&self, name: &str) -> Result<(), SupervisorError> {
         self.signal(name, Signal::SIGCONT).await
+    }
+
+    /// SIGTERM the process and wait up to `deadline` for it to go, then
+    /// SIGKILL it. A graceful stop ships the last frames and releases the
+    /// slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SupervisorError`] if the process is not running.
+    pub async fn stop(&self, name: &str, deadline: Duration) -> Result<(), SupervisorError> {
+        // A frozen process cannot handle SIGTERM until it continues.
+        self.signal(name, Signal::SIGCONT).await?;
+        self.signal(name, Signal::SIGTERM).await?;
+        let child = self.children.lock().await.remove(name);
+        if let Some(mut child) = child
+            && tokio::time::timeout(deadline, child.wait()).await.is_err()
+        {
+            tracing::warn!(process = name, "supervisor: no exit after SIGTERM; killing");
+            let _killed = child.start_kill();
+            let _status = child.wait().await;
+        }
+        Ok(())
+    }
+
+    /// The process that serves station `slug` now: the standby after a
+    /// takeover, else the station's own process.
+    #[must_use]
+    pub fn served_by(&self, slug: &str) -> String {
+        self.successor_of(slug).unwrap_or_else(|| slug.to_owned())
+    }
+
+    fn successor_of(&self, slug: &str) -> Option<String> {
+        self.serving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slug)
+            .cloned()
+    }
+
+    fn wipe(&self, name: &str) -> Result<(), SupervisorError> {
+        let dir = self.plan.volume_dir(name);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(SupervisorError::Io {
+                name: name.to_owned(),
+                source,
+            }),
+        }
+    }
+
+    /// The standby takes over the dead station `slug`.
+    ///
+    /// The waiting standby stops. It starts again as the station, on an
+    /// empty volume: both fleets restore from the replica on the first
+    /// open, once the station's slot lease lapses and the standby claims
+    /// the slots under a new epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SupervisorError`] for a name that is not a station, a
+    /// station that still runs, or a standby that serves another station.
+    pub async fn takeover(&self, slug: &str) -> Result<(), SupervisorError> {
+        let vars = self
+            .plan
+            .successor_env(slug)
+            .ok_or_else(|| SupervisorError::NotAStation(slug.to_owned()))?;
+        if self.is_running(slug).await {
+            return Err(SupervisorError::StillRunning(slug.to_owned()));
+        }
+        let busy = self
+            .serving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .next()
+            .cloned();
+        if let Some(other) = busy {
+            return Err(SupervisorError::StandbyBusy(other));
+        }
+        if self.is_running(STANDBY).await {
+            self.kill(STANDBY).await?;
+        }
+        self.wipe(STANDBY)?;
+        self.spawn(STANDBY, vars).await?;
+        self.serving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(slug.to_owned(), STANDBY.to_owned());
+        tracing::info!(station = slug, "supervisor: the standby takes over");
+        Ok(())
+    }
+
+    /// The standby gives station `slug` back to its own process.
+    ///
+    /// The standby stops gracefully, so its last frames and log records
+    /// ship and it releases the slots. The station starts on an empty
+    /// volume and restores both fleets. The standby waits again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SupervisorError::NotTakenOver`] when the standby does not
+    /// serve the station, or the error of a stop or a start.
+    pub async fn giveback(&self, slug: &str) -> Result<(), SupervisorError> {
+        if self.successor_of(slug).is_none() {
+            return Err(SupervisorError::NotTakenOver(slug.to_owned()));
+        }
+        if self.is_running(STANDBY).await {
+            self.stop(STANDBY, GRACEFUL_STOP).await?;
+        }
+        self.serving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(slug);
+        self.wipe(slug)?;
+        self.wipe(STANDBY)?;
+        self.start(slug).await?;
+        self.start(STANDBY).await?;
+        tracing::info!(station = slug, "supervisor: the station is back");
+        Ok(())
     }
 
     /// Whether the process runs (a frozen process runs).

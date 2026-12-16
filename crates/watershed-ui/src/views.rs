@@ -1,5 +1,6 @@
 //! View models. They are plain data and serialize to JSON for the edge store.
 
+use basin::coverage::Coverage;
 use basin::ids::StationSlug;
 use basin::lifecycle::StationState;
 use basin::river::River;
@@ -18,6 +19,18 @@ pub enum Safety {
 }
 
 impl Safety {
+    /// The line style for a coverage answer. `None` means the reading is
+    /// absent: a rewind removed it. A stale reading that is present came
+    /// back from the replica, so it is solid.
+    #[must_use]
+    pub const fn of(coverage: Option<Coverage>) -> Self {
+        match coverage {
+            Some(Coverage::Covered | Coverage::Stale) => Self::Solid,
+            Some(Coverage::Pending) => Self::Dashed,
+            None => Self::Gone,
+        }
+    }
+
     /// The CSS class of a reading with this safety.
     #[must_use]
     pub const fn class(self) -> &'static str {
@@ -193,4 +206,54 @@ impl MapView {
             .find(|s| &s.slug == slug)
             .map(|s| s.state)
     }
+}
+
+/// One reading in the coverage panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverageRow {
+    /// The reading id.
+    pub id: String,
+    /// When the reading was taken, as text.
+    pub at: String,
+    /// Water level in centimetres.
+    pub stage_cm: u32,
+    /// What the station says now. `None` when the reading is absent.
+    pub coverage: Option<Coverage>,
+}
+
+impl CoverageRow {
+    /// The line style of this reading.
+    #[must_use]
+    pub const fn safety(&self) -> Safety {
+        Safety::of(self.coverage)
+    }
+
+    /// The coverage word: covered, pending, stale or lost.
+    #[must_use]
+    pub const fn word(&self) -> &'static str {
+        match self.coverage {
+            Some(Coverage::Covered) => "covered",
+            Some(Coverage::Pending) => "pending",
+            Some(Coverage::Stale) => "stale",
+            None => "lost",
+        }
+    }
+}
+
+/// The coverage of one station, as the confluence saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StationCoverage {
+    /// The station.
+    pub slug: StationSlug,
+    /// The process that serves the station now, when it is not the station.
+    pub served_by: Option<String>,
+    /// True when the station has its reading store open.
+    pub ready: bool,
+    /// The readings, newest first. Lost readings have no coverage.
+    pub rows: Vec<CoverageRow>,
+    /// The readings that were pending and then went away.
+    pub lost: usize,
+    /// The readings that were covered and then went away. Not zero means
+    /// invariant I-7 is broken.
+    pub broken: usize,
 }

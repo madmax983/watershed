@@ -2,6 +2,8 @@
 //!
 //! The supervisor sets these. Autumn reads its own `AUTUMN_*` variables.
 
+use std::path::{Path, PathBuf};
+
 use basin::ids::{SlugError, StationSlug};
 use thiserror::Error;
 
@@ -13,6 +15,10 @@ pub const ROLE_VAR: &str = "WATERSHED_ROLE";
 pub const SLUG_VAR: &str = "WATERSHED_SLUG";
 /// Variable that holds the downstream `iroh://` URL. Absent at the mouth.
 pub const DOWNSTREAM_VAR: &str = "WATERSHED_DOWNSTREAM";
+
+/// Variable that holds the root of the hydro fleet, an absolute path.
+/// Absent: `hydro` beside the default fleet root.
+pub const HYDRO_ROOT_VAR: &str = "WATERSHED_HYDRO_ROOT";
 
 /// Variable that holds the supervisor's pid. The station exits when its
 /// parent changes, so a crashed confluence leaves no orphan stations.
@@ -33,6 +39,9 @@ pub enum SettingsError {
     /// The parent pid is not a number.
     #[error("{PARENT_VAR} must be a process id, not {0:?}")]
     Parent(String),
+    /// The hydro root is not an absolute path.
+    #[error("{HYDRO_ROOT_VAR} must be an absolute path, not {0:?}")]
+    HydroRoot(String),
     /// The downstream URL is not an `iroh://` URL.
     #[error("{DOWNSTREAM_VAR} must start with iroh://, not {0:?}")]
     Downstream(String),
@@ -47,6 +56,8 @@ pub struct Settings {
     pub downstream: Option<String>,
     /// The supervisor's pid, if a supervisor started this process.
     pub parent: Option<u32>,
+    /// The root of the hydro fleet. `None`: beside the default fleet root.
+    pub hydro_root: Option<PathBuf>,
 }
 
 impl Settings {
@@ -74,10 +85,16 @@ impl Settings {
             Some(pid) => Some(pid.parse().map_err(|_| SettingsError::Parent(pid))?),
             None => None,
         };
+        let hydro_root = match var(HYDRO_ROOT_VAR).filter(|s| !s.is_empty()) {
+            Some(root) if Path::new(&root).is_absolute() => Some(PathBuf::from(root)),
+            Some(root) => return Err(SettingsError::HydroRoot(root)),
+            None => None,
+        };
         Ok(Self {
             role,
             downstream,
             parent,
+            hydro_root,
         })
     }
 

@@ -5,6 +5,7 @@
 //! the basin on the console.
 
 pub mod console;
+pub mod drought;
 pub mod edge;
 pub mod gauges;
 pub mod overlay;
@@ -77,9 +78,17 @@ pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
             console::console_rain,
             console::api_basin,
             console::api_dial,
-            console::api_plan
+            console::api_plan,
+            drought::console_coverage,
+            drought::console_flood,
+            drought::console_takeover,
+            drought::console_giveback,
+            drought::api_coverage
         ])
-        .state_initializer(move |state| state.insert_extension(console))
+        .state_initializer(move |state| {
+            state.insert_extension(console);
+            state.insert_extension(drought::Drought::default());
+        })
         .on_startup(|state| async move {
             tokio::spawn(console::poll_forever(state));
             Ok(())
