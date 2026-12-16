@@ -16,11 +16,50 @@ pub mod supervisor;
 use std::sync::Arc;
 
 use autumn_web::app::AppBuilder;
+use autumn_web::config::{AutumnConfig, ConfigError, ConfigLoader};
 use autumn_web::prelude::*;
+use autumn_web::reexports::axum;
 
 use crate::console::Console;
 use crate::overlay::{OverlayEnv, OverlayLoader};
 use crate::supervisor::Supervisor;
+
+/// Why the confluence app cannot be built.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    /// The plan has no `confluence` member.
+    #[error("the plan has no confluence")]
+    NoConfluence,
+}
+
+/// The confluence config: Autumn's usual layers through an
+/// [`OverlayEnv`], with CORS off in every profile.
+///
+/// The `dev` profile allows each origin (`*`). Then any web page could read
+/// the console API. The console and the edge pages need no cross-origin
+/// reads, so the confluence allows none.
+#[derive(Debug, Clone, Default)]
+pub struct ConfluenceLoader {
+    inner: OverlayLoader,
+}
+
+impl ConfluenceLoader {
+    /// A loader that reads `env`.
+    #[must_use]
+    pub const fn new(env: OverlayEnv) -> Self {
+        Self {
+            inner: OverlayLoader::new(env),
+        }
+    }
+}
+
+impl ConfigLoader for ConfluenceLoader {
+    async fn load(&self) -> Result<AutumnConfig, ConfigError> {
+        let mut config = self.inner.load().await?;
+        config.cors.allowed_origins.clear();
+        Ok(config)
+    }
+}
 
 /// Write the Watershed stylesheets into Autumn's `static/` directory.
 ///
@@ -55,21 +94,23 @@ pub fn write_static_files() -> std::io::Result<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// Build the confluence app for the basin that `supervisor` runs.
+/// Build the confluence app for the basin that `supervisor` runs, with the
+/// edge state `edge`.
+///
+/// The control routes answer only a local caller ([`edge::local`]).
 ///
 /// # Errors
 ///
-/// Returns an error if the plan has no confluence member.
-pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
+/// [`AppError::NoConfluence`] if the plan has no confluence member.
+pub fn app(supervisor: Arc<Supervisor>, edge: &edge::Edge) -> Result<AppBuilder, AppError> {
     let plan = supervisor.plan().clone();
-    let me = plan
-        .member("confluence")
-        .ok_or_else(|| anyhow::anyhow!("the plan has no confluence"))?;
-    let loader = OverlayLoader::new(OverlayEnv::new(plan.env_for(me)));
+    let me = plan.member("confluence").ok_or(AppError::NoConfluence)?;
+    let loader = ConfluenceLoader::new(OverlayEnv::new(plan.env_for(me)));
     let console = Console::new(supervisor, basin::river::River::watershed());
-    let app = edge::mount(autumn_web::app(), &edge::Edge::default());
+    let app = edge::mount(autumn_web::app(), edge);
     Ok(app
         .with_config_loader(loader)
+        .layer(axum::middleware::from_fn(edge::local::local_only))
         .routes(routes![
             console::index,
             console::console_index,
@@ -99,6 +140,10 @@ pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
         })
         .on_startup(|state| async move {
             tokio::spawn(edge::refresh_forever(state));
+            Ok(())
+        })
+        .on_startup(|state| async move {
+            tokio::spawn(edge::sync_forever(state));
             Ok(())
         }))
 }

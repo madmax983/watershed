@@ -254,6 +254,7 @@ pub enum PublishError {
 #[derive(Clone)]
 pub struct PublishTarget {
     base: String,
+    host: String,
     secret: Vec<u8>,
     client: autumn_web::http::Client,
 }
@@ -268,25 +269,42 @@ impl fmt::Debug for PublishTarget {
 }
 
 impl PublishTarget {
-    /// A target at `base` (`http://host:port`) with `secret`.
+    /// A target at `base` (`http://host[:port]`) with `secret`.
     ///
     /// # Errors
     ///
-    /// [`PublishError::Target`] for a URL that is not `http` or `https`, or
-    /// an empty secret.
+    /// [`PublishError::Target`] for a URL that is not `http` or `https`,
+    /// that has more than a scheme, a host and a port, or an empty secret.
     pub fn new(base: &str, secret: &str) -> Result<Self, PublishError> {
         let base = base.trim_end_matches('/');
-        if !(base.starts_with("http://") || base.starts_with("https://")) {
-            return Err(PublishError::Target(format!("`{base}` is not an http URL")));
-        }
+        let host = base_host(base).ok_or_else(|| {
+            PublishError::Target(format!("`{base}` is not http(s)://host[:port]"))
+        })?;
         if secret.is_empty() {
             return Err(PublishError::Target("the secret is empty".into()));
         }
         Ok(Self {
             base: base.to_owned(),
+            host,
             secret: secret.as_bytes().to_vec(),
             client: autumn_web::http::Client::with_timeout(SEND_TIMEOUT),
         })
+    }
+
+    /// The host, in lower case, with no brackets and no port.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// `true` when the host is `localhost` or a loopback address.
+    #[must_use]
+    pub fn is_loopback(&self) -> bool {
+        self.host == "localhost"
+            || self
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback())
     }
 
     /// The publish URL.
@@ -326,4 +344,33 @@ impl PublishTarget {
         }
         Ok(serde_json::from_slice(&body)?)
     }
+}
+
+/// The host of `base` when it is `http(s)://host[:port]` and nothing more.
+fn base_host(base: &str) -> Option<String> {
+    let authority = base
+        .strip_prefix("http://")
+        .or_else(|| base.strip_prefix("https://"))?;
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let valid = !host.is_empty() && host.chars().all(|c| c.is_ascii_hexdigit() || c == ':');
+        let port = match after {
+            "" => None,
+            _ => Some(after.strip_prefix(':')?),
+        };
+        (valid.then_some(host)?, port)
+    } else {
+        let (host, port) = authority
+            .split_once(':')
+            .map_or((authority, None), |(h, p)| (h, Some(p)));
+        let valid = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+        (valid.then_some(host)?, port)
+    };
+    if let Some(port) = port {
+        port.parse::<u16>().ok()?;
+    }
+    Some(host.to_ascii_lowercase())
 }

@@ -4,7 +4,7 @@
 
 mod edge_common;
 
-use edge_common::{cookie_of, origin, sample_view};
+use edge_common::{PASSWORD, READER, cookie_of, origin, sample_view, seeded};
 use watershed_confluence::edge::Edge;
 use watershed_ui::StationView;
 
@@ -53,11 +53,10 @@ async fn the_key_file_api_lists_every_view_as_text() {
 
 #[tokio::test]
 async fn sign_in_sets_a_session_and_the_reader_page_names_the_reader() {
-    let edge = Edge::default();
-    let client = origin(&edge);
+    let client = origin(&seeded());
     let signed_in = client
         .post("/me/session")
-        .form("user=hydrologist-7")
+        .form(&format!("user={READER}&password={PASSWORD}"))
         .send()
         .await;
     signed_in.assert_status(303);
@@ -68,7 +67,7 @@ async fn sign_in_sets_a_session_and_the_reader_page_names_the_reader() {
         .send()
         .await;
     page.assert_status(200);
-    page.assert_body_contains("hydrologist-7");
+    page.assert_body_contains(&format!("<strong>{READER}</strong>"));
 }
 
 #[tokio::test]

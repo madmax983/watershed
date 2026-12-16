@@ -7,7 +7,8 @@
 
 use autumn_web::reexports::axum::http::{HeaderMap, HeaderValue, header};
 use watershed_confluence::edge::session::{
-    SESSION_COOKIE, SessionRecord, SessionRecords, cookie_session_id, session_key,
+    MAX_SESSION_RECORDS, SESSION_COOKIE, SessionRecord, SessionRecords, cookie_session_id,
+    session_key,
 };
 
 fn cookies(value: &str) -> HeaderMap {
@@ -87,4 +88,54 @@ fn a_record_without_a_user_is_not_an_identity() {
         &SessionRecord::new("", Vec::new(), 2000),
     );
     assert!(records.identity("abc", 1).is_none());
+}
+
+#[test]
+fn an_insert_drops_dead_records() {
+    let records = SessionRecords::default();
+    records.insert_at(
+        &session_key("old"),
+        &SessionRecord::new("u", Vec::new(), 100),
+        50,
+    );
+    records.insert_at(
+        &session_key("new"),
+        &SessionRecord::new("u", Vec::new(), 900),
+        100,
+    );
+    assert_eq!(records.len(), 1, "the record that died at 100 is gone");
+    assert!(records.identity("new", 100).is_some());
+}
+
+#[test]
+fn a_full_store_drops_the_record_that_dies_first() {
+    let records = SessionRecords::default();
+    let extra = 10;
+    for n in 0..MAX_SESSION_RECORDS + extra {
+        let expires = 10_000 + u64::try_from(n).expect("n");
+        records.insert_at(
+            &session_key(&format!("s{n}")),
+            &SessionRecord::new("u", Vec::new(), expires),
+            1,
+        );
+    }
+    assert_eq!(records.len(), MAX_SESSION_RECORDS);
+    assert!(
+        records.identity("s0", 1).is_none(),
+        "the first to die went first"
+    );
+    let newest = format!("s{}", MAX_SESSION_RECORDS + extra - 1);
+    assert!(records.identity(&newest, 1).is_some());
+}
+
+#[test]
+fn a_record_can_be_removed() {
+    let records = SessionRecords::default();
+    records.insert(
+        &session_key("abc"),
+        &SessionRecord::new("u", Vec::new(), u64::MAX),
+    );
+    assert!(records.remove(&session_key("abc")));
+    assert!(!records.remove(&session_key("abc")));
+    assert!(records.is_empty());
 }

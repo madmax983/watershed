@@ -116,32 +116,73 @@ impl SessionRecord {
     }
 }
 
+/// The most session records the origin keeps.
+pub const MAX_SESSION_RECORDS: usize = 1_024;
+
 /// The origin's session records, by key.
+///
+/// An insert drops each dead record. When the store is full, it also drops
+/// the record that dies first.
 #[derive(Debug, Default)]
 pub struct SessionRecords {
-    records: RwLock<BTreeMap<SessionKey, Vec<u8>>>,
+    records: RwLock<BTreeMap<SessionKey, SessionRecord>>,
 }
 
 impl SessionRecords {
-    /// Store `record` under `key`.
+    /// Store `record` under `key`, now.
     pub fn insert(&self, key: &SessionKey, record: &SessionRecord) {
+        self.insert_at(key, record, crate::edge::now_secs());
+    }
+
+    /// Store `record` under `key` at `now` (Unix seconds).
+    pub fn insert_at(&self, key: &SessionKey, record: &SessionRecord, now: u64) {
+        let mut records = self.records.write().unwrap_or_else(PoisonError::into_inner);
+        records.retain(|_, r| r.expires_at > now);
+        records.remove(key);
+        while records.len() >= MAX_SESSION_RECORDS {
+            let first = records
+                .iter()
+                .min_by_key(|(_, r)| r.expires_at)
+                .map(|(k, _)| k.clone());
+            match first {
+                Some(k) => records.remove(&k),
+                None => break,
+            };
+        }
+        records.insert(key.clone(), record.clone());
+    }
+
+    /// Remove the record under `key`. `true` when there was one.
+    pub fn remove(&self, key: &SessionKey) -> bool {
         self.records
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), record.to_bytes());
+            .remove(key)
+            .is_some()
+    }
+
+    /// The number of records.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.records
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// `true` when there is no record.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The claims of session `id` at `now`, when its record is live.
     #[must_use]
     pub fn identity(&self, id: &str, now: u64) -> Option<EdgeIdentity> {
-        let bytes = self
-            .records
+        self.records
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&session_key(id))
-            .cloned()?;
-        serde_json::from_slice::<SessionRecord>(&bytes)
-            .ok()?
+            .get(&session_key(id))?
             .identity(now)
     }
 }
