@@ -5,6 +5,7 @@
 //! the basin on the console.
 
 pub mod console;
+pub mod edge;
 pub mod gauges;
 pub mod overlay;
 pub mod plan;
@@ -64,7 +65,8 @@ pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
         .ok_or_else(|| anyhow::anyhow!("the plan has no confluence"))?;
     let loader = OverlayLoader::new(OverlayEnv::new(plan.env_for(me)));
     let console = Console::new(supervisor, basin::river::River::watershed());
-    Ok(autumn_web::app()
+    let app = edge::mount(autumn_web::app(), &edge::Edge::default());
+    Ok(app
         .with_config_loader(loader)
         .routes(routes![
             console::index,
@@ -80,6 +82,10 @@ pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
         .state_initializer(move |state| state.insert_extension(console))
         .on_startup(|state| async move {
             tokio::spawn(console::poll_forever(state));
+            Ok(())
+        })
+        .on_startup(|state| async move {
+            tokio::spawn(edge::refresh_forever(state));
             Ok(())
         }))
 }

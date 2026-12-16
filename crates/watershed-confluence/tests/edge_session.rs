@@ -1,0 +1,90 @@
+//! The session record the origin publishes for the edge (changelog entry 33).
+//!
+//! The JS host reads `session:<hex SHA-256 of the id>` and trusts a record
+//! only while `expires_at` is after now. The origin reads the same records
+//! with the same rules, so both lanes agree on who is signed in.
+#![allow(clippy::expect_used, reason = "tests")]
+
+use autumn_web::reexports::axum::http::{HeaderMap, HeaderValue, header};
+use watershed_confluence::edge::session::{
+    SESSION_COOKIE, SessionRecord, SessionRecords, cookie_session_id, session_key,
+};
+
+fn cookies(value: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, HeaderValue::from_str(value).expect("value"));
+    headers
+}
+
+#[test]
+fn the_key_is_the_prefix_and_the_hex_sha256_of_the_id() {
+    assert_eq!(
+        session_key("abc").as_str(),
+        "session:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn the_cookie_gives_the_id_before_the_signature() {
+    assert_eq!(
+        cookie_session_id(&cookies("autumn.sid=4f1c-77aa")).as_deref(),
+        Some("4f1c-77aa")
+    );
+    assert_eq!(
+        cookie_session_id(&cookies("theme=dark; autumn.sid=abc.c2lnbmVk")).as_deref(),
+        Some("abc")
+    );
+}
+
+#[test]
+fn a_missing_twice_set_or_odd_cookie_gives_no_id() {
+    assert_eq!(cookie_session_id(&HeaderMap::new()), None);
+    assert_eq!(cookie_session_id(&cookies("other=abc")), None);
+    assert_eq!(
+        cookie_session_id(&cookies("autumn.sid=a; autumn.sid=b")),
+        None
+    );
+    assert_eq!(cookie_session_id(&cookies("autumn.sid=a_b")), None);
+    assert_eq!(cookie_session_id(&cookies("autumn.sid=")), None);
+    let long = format!("{SESSION_COOKIE}={}", "a".repeat(129));
+    assert_eq!(cookie_session_id(&cookies(&long)), None);
+    let longest = format!("{SESSION_COOKIE}={}", "a".repeat(128));
+    assert!(cookie_session_id(&cookies(&longest)).is_some());
+}
+
+#[test]
+fn a_record_serializes_as_the_js_host_reads_it() {
+    let record = SessionRecord::new("hydrologist-7", vec!["reader".into()], 1_800_000_000);
+    let json: serde_json::Value = serde_json::from_slice(&record.to_bytes()).expect("json");
+    assert_eq!(
+        json,
+        serde_json::json!({"user_id": "hydrologist-7", "roles": ["reader"], "expires_at": 1_800_000_000})
+    );
+}
+
+#[test]
+fn a_record_is_live_only_before_it_expires() {
+    let records = SessionRecords::default();
+    records.insert(
+        &session_key("abc"),
+        &SessionRecord::new("u", Vec::new(), 1000),
+    );
+    let live = records.identity("abc", 999).expect("live");
+    assert_eq!(live.user_id().as_str(), "u");
+    assert!(
+        records.identity("abc", 1000).is_none(),
+        "expires_at == now is dead"
+    );
+    assert!(records.identity("abc", 1001).is_none());
+    assert!(records.identity("other", 1).is_none());
+}
+
+#[test]
+fn a_record_without_a_user_is_not_an_identity() {
+    let records = SessionRecords::default();
+    records.insert(
+        &session_key("abc"),
+        &SessionRecord::new("", Vec::new(), 2000),
+    );
+    assert!(records.identity("abc", 1).is_none());
+}
