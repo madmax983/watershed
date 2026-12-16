@@ -1,0 +1,140 @@
+//! The station's own state: rain, inflow from upstream, and readings.
+//!
+//! This module has no I/O. The handlers in [`crate::api`] call it.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use basin::flow::FlowRule;
+use basin::ids::StationSlug;
+
+use crate::api::Level;
+
+/// What this process does in the basin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    /// A gauging station with a name.
+    Station {
+        /// The station's name.
+        slug: StationSlug,
+    },
+    /// A spare process that waits to take over a station.
+    Standby,
+    /// A process that no member lists. It tries to join and is refused.
+    Stranger,
+}
+
+impl Role {
+    /// The station name, if this process is a station.
+    #[must_use]
+    pub const fn slug(&self) -> Option<&StationSlug> {
+        match self {
+            Self::Station { slug } => Some(slug),
+            Self::Standby | Self::Stranger => None,
+        }
+    }
+
+    /// A short word for logs and the console.
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Station { .. } => "station",
+            Self::Standby => "standby",
+            Self::Stranger => "stranger",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    rain_mm: u32,
+    inflows: BTreeMap<StationSlug, u32>,
+    readings: u64,
+    at_ms: u64,
+}
+
+/// The state of one station process.
+#[derive(Debug)]
+pub struct StationCore {
+    role: Role,
+    rule: FlowRule,
+    inner: Mutex<Inner>,
+}
+
+impl StationCore {
+    /// A station with the default flow rule and no water.
+    #[must_use]
+    pub fn new(role: Role) -> Self {
+        Self {
+            role,
+            rule: FlowRule::default(),
+            inner: Mutex::new(Inner::default()),
+        }
+    }
+
+    /// What this process does.
+    #[must_use]
+    pub const fn role(&self) -> &Role {
+        &self.role
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // A panic while the lock is held cannot leave `Inner` invalid:
+        // every write is one assignment.
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn level_of(&self, inner: &Inner) -> Option<Level> {
+        let slug = self.role.slug()?;
+        let inflow: Vec<u32> = inner.inflows.values().copied().collect();
+        let discharge_lps = self.rule.discharge(&inflow, inner.rain_mm);
+        Some(Level {
+            station: slug.clone(),
+            stage_cm: self.rule.stage_cm(discharge_lps),
+            discharge_lps,
+            at_ms: inner.at_ms,
+        })
+    }
+
+    /// The current level. `None` if this process is not a station.
+    #[must_use]
+    pub fn level(&self) -> Option<Level> {
+        let inner = self.lock();
+        self.level_of(&inner)
+    }
+
+    /// Set the rain on this station and commit one reading.
+    ///
+    /// Returns the new level. `None` if this process is not a station.
+    pub fn rain(&self, mm: u32, at_ms: u64) -> Option<Level> {
+        self.role.slug()?;
+        let mut inner = self.lock();
+        inner.rain_mm = mm;
+        inner.at_ms = at_ms;
+        inner.readings = inner.readings.saturating_add(1);
+        let level = self.level_of(&inner);
+        drop(inner);
+        level
+    }
+
+    /// Record the discharge that an upstream station reports, and commit one
+    /// reading.
+    ///
+    /// Returns the new level. `None` if this process is not a station.
+    pub fn inflow(&self, from: StationSlug, discharge_lps: u32, at_ms: u64) -> Option<Level> {
+        self.role.slug()?;
+        let mut inner = self.lock();
+        inner.inflows.insert(from, discharge_lps);
+        inner.at_ms = at_ms;
+        inner.readings = inner.readings.saturating_add(1);
+        let level = self.level_of(&inner);
+        drop(inner);
+        level
+    }
+
+    /// How many readings this process committed.
+    #[must_use]
+    pub fn readings(&self) -> u64 {
+        self.lock().readings
+    }
+}

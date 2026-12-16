@@ -1,0 +1,287 @@
+//! Helpers for real-process tests: start the basin, speak HTTP, poll.
+
+#![allow(dead_code, clippy::expect_used, reason = "test helpers")]
+
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A running basin. Dropping it stops the confluence; stations follow.
+pub struct Basin {
+    child: Child,
+    /// `127.0.0.1:<port>` of the confluence.
+    pub addr: String,
+    /// The run directory.
+    pub dir: tempfile::TempDir,
+}
+
+fn station_bin(confluence: &Path) -> PathBuf {
+    let bin = confluence.with_file_name("watershed-station");
+    if !bin.exists() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "-p",
+                "watershed-station",
+                "--bin",
+                "watershed-station",
+            ])
+            .status()
+            .expect("cargo build");
+        assert!(status.success(), "the station binary did not build");
+    }
+    bin
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .expect("free port")
+}
+
+impl Basin {
+    /// Start the confluence, which starts every station.
+    pub fn start() -> Self {
+        let confluence = PathBuf::from(env!("CARGO_BIN_EXE_watershed-confluence"));
+        let station = station_bin(&confluence);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let port = free_port();
+        let log = std::fs::File::create(dir.path().join("confluence.log")).expect("log");
+        let child = Command::new(&confluence)
+            .env("WATERSHED_RUN_DIR", dir.path().join("run"))
+            .env("WATERSHED_STATION_BIN", station)
+            .env("AUTUMN_SERVER__PORT", port.to_string())
+            .env("AUTUMN_SERVER__HOST", "127.0.0.1")
+            .stdout(log.try_clone().expect("log"))
+            .stderr(log)
+            .spawn()
+            .expect("start the confluence");
+        let basin = Self {
+            child,
+            addr: format!("127.0.0.1:{port}"),
+            dir,
+        };
+        basin.wait_for("the console to answer", Duration::from_mins(1), |b| {
+            b.get("/api/basin").0 == 200
+        });
+        basin
+    }
+
+    /// Send one request. Returns status and body.
+    pub fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        let Ok(mut stream) = TcpStream::connect(&self.addr) else {
+            return (0, String::new());
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let body = body.unwrap_or("");
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        if stream.write_all(req.as_bytes()).is_err() {
+            return (0, String::new());
+        }
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(head, rest)| {
+                if head
+                    .to_ascii_lowercase()
+                    .contains("transfer-encoding: chunked")
+                {
+                    dechunk(rest)
+                } else {
+                    rest.to_owned()
+                }
+            })
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    /// GET a path.
+    pub fn get(&self, path: &str) -> (u16, String) {
+        self.request("GET", path, None)
+    }
+
+    /// POST a path.
+    pub fn post(&self, path: &str, body: Option<&str>) -> (u16, String) {
+        self.request("POST", path, body)
+    }
+
+    /// The `/api/basin` report.
+    pub fn report(&self) -> serde_json::Value {
+        let (status, body) = self.get("/api/basin");
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).expect("json")
+    }
+
+    /// Poll until `ok` holds. Panics with `what` after `deadline`.
+    pub fn wait_for(&self, what: &str, deadline: Duration, ok: impl Fn(&Self) -> bool) {
+        let end = Instant::now() + deadline;
+        while Instant::now() < end {
+            if ok(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        panic!(
+            "timed out waiting for {what}; last report: {}",
+            self.get("/api/basin").1
+        );
+    }
+
+    /// The confluence's pid.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+fn dechunk(mut rest: &str) -> String {
+    let mut out = String::new();
+    while let Some((size, tail)) = rest.split_once("\r\n") {
+        let Ok(n) = usize::from_str_radix(size.trim(), 16) else {
+            break;
+        };
+        if n == 0 || tail.len() < n {
+            break;
+        }
+        out.push_str(&tail[..n]);
+        rest = tail[n..].trim_start_matches("\r\n");
+    }
+    out
+}
+
+impl Drop for Basin {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .stdout(Stdio::null())
+            .status();
+        let end = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < end {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One station process started by a test, reached over its Unix socket.
+pub struct Station {
+    child: Child,
+    /// The Unix socket that replaces its TCP listener.
+    pub socket: PathBuf,
+}
+
+impl Station {
+    /// Start the station binary with `vars`. It serves on `socket`.
+    pub fn start(socket: &Path, log: &Path, vars: &[(&str, String)]) -> Self {
+        let confluence = PathBuf::from(env!("CARGO_BIN_EXE_watershed-confluence"));
+        let bin = station_bin(&confluence);
+        let log = std::fs::File::create(log).expect("log");
+        let mut cmd = Command::new(bin);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("AUTUMN_") {
+                cmd.env_remove(key);
+            }
+        }
+        let child = cmd
+            .envs(vars.iter().map(|(k, v)| (*k, v.as_str())))
+            .env("AUTUMN_SERVER__UNIX_SOCKET", socket)
+            .stdout(log.try_clone().expect("log"))
+            .stderr(log)
+            .spawn()
+            .expect("start a station");
+        Self {
+            child,
+            socket: socket.to_owned(),
+        }
+    }
+
+    /// Send one request over the Unix socket.
+    pub fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        use std::os::unix::net::UnixStream;
+        let Ok(mut stream) = UnixStream::connect(&self.socket) else {
+            return (0, String::new());
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let body = body.unwrap_or("");
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        if stream.write_all(req.as_bytes()).is_err() {
+            return (0, String::new());
+        }
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(head, rest)| {
+                if head
+                    .to_ascii_lowercase()
+                    .contains("transfer-encoding: chunked")
+                {
+                    dechunk(rest)
+                } else {
+                    rest.to_owned()
+                }
+            })
+            .unwrap_or_default();
+        (status, body)
+    }
+
+    /// The station's `/basin` view.
+    pub fn basin(&self) -> Option<serde_json::Value> {
+        let (status, body) = self.request("GET", "/basin", None);
+        (status == 200)
+            .then(|| serde_json::from_str(&body).ok())
+            .flatten()
+    }
+}
+
+impl Drop for Station {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Poll `ok` until it holds or `deadline` passes.
+pub fn eventually(what: &str, deadline: Duration, ok: impl Fn() -> bool) {
+    let end = Instant::now() + deadline;
+    while Instant::now() < end {
+        if ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// A free loopback port (TCP).
+pub fn port() -> u16 {
+    free_port()
+}

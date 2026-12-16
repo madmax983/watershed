@@ -1,0 +1,26 @@
+[package]
+name = "watershed-station"
+description = "One gauging station: an Autumn app reachable only over iroh."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Seeds the Act 6 faults. A workspace build with this feature must fail.
+canary = []
+
+[dependencies]
+autumn-web.workspace = true
+basin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
