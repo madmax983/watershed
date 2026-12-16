@@ -2,8 +2,9 @@
 //! calibration book.
 //!
 //! A URL elicitation gives only the consent of the user to open a page. It
-//! is not proof that the user signed off. The desk is that proof: the
-//! sign-off page marks the ticket, and the tool reads the mark.
+//! is not proof that the user signed off. The desk is that proof: a
+//! hydrologist with a desk key signs off on the page, the desk records who,
+//! and the tool reads the record.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -12,12 +13,15 @@ use std::sync::{Mutex, PoisonError};
 use basin::ids::StationSlug;
 use serde::{Deserialize, Serialize};
 
+use crate::access::{CallerId, HydrologistId};
+
 /// The largest datum offset, in centimetres, either way.
 pub const MAX_OFFSET_CM: i32 = 500;
 
-/// The most open tickets the desk keeps. A new ticket past this limit
-/// closes the oldest one, so round-1 calls cannot fill the memory.
-pub const MAX_OPEN_TICKETS: usize = 1024;
+/// The most open tickets the desk keeps for one caller. A new ticket past
+/// this limit closes the oldest ticket of the same caller. One caller
+/// cannot close the tickets of another caller.
+pub const MAX_OPEN_TICKETS_PER_CALLER: usize = 16;
 
 /// The length of a ticket, in bytes. The text form has two hex characters
 /// for each byte.
@@ -147,6 +151,8 @@ pub enum TicketStatus {
 pub struct Calibration {
     /// The station.
     pub station: StationSlug,
+    /// The hydrologist who signed off.
+    pub signed_off_by: HydrologistId,
     /// The stage that the reader saw on the staff gauge, in centimetres.
     pub observed_cm: u32,
     /// The datum offset, in centimetres.
@@ -158,7 +164,18 @@ pub struct Calibration {
 #[derive(Debug)]
 struct Ticket {
     station: StationSlug,
-    status: TicketStatus,
+    owner: CallerId,
+    signed_off_by: Option<HydrologistId>,
+}
+
+impl Ticket {
+    const fn status(&self) -> TicketStatus {
+        if self.signed_off_by.is_some() {
+            TicketStatus::SignedOff
+        } else {
+            TicketStatus::Open
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -198,28 +215,48 @@ impl GaugeDesk {
         format!("{}/sign-off/{}", self.public_url, ticket.as_str())
     }
 
-    /// Open `ticket` for a calibration of `station`.
+    /// The URL of the page that tells how to sign off. A call that cannot
+    /// finish gets this URL and no ticket.
+    #[must_use]
+    pub fn start_url(&self) -> String {
+        format!("{}/sign-off", self.public_url)
+    }
+
+    /// Open `ticket` for a calibration of `station` by `owner`.
     ///
-    /// When the desk holds [`MAX_OPEN_TICKETS`], the oldest ticket closes.
-    pub fn open(&self, ticket: &SignOffTicket, station: &StationSlug) {
+    /// When `owner` holds [`MAX_OPEN_TICKETS_PER_CALLER`], the oldest ticket
+    /// of `owner` closes. The tickets of other callers stay open.
+    pub fn open(&self, ticket: &SignOffTicket, station: &StationSlug, owner: &CallerId) {
         let mut guard = self.book();
         let book = &mut *guard;
         book.order.retain(|t| book.tickets.contains_key(t));
-        while book.tickets.len() >= MAX_OPEN_TICKETS {
-            let Some(oldest) = book.order.pop_front() else {
+        let of_owner = |b: &Book| b.tickets.values().filter(|t| &t.owner == owner).count();
+        while of_owner(book) >= MAX_OPEN_TICKETS_PER_CALLER {
+            let oldest = book
+                .order
+                .iter()
+                .position(|t| book.tickets.get(t).is_some_and(|o| &o.owner == owner));
+            let Some(gone) = oldest.and_then(|i| book.order.remove(i)) else {
                 break;
             };
-            book.tickets.remove(&oldest);
+            book.tickets.remove(&gone);
         }
         book.order.push_back(ticket.clone());
         book.tickets.insert(
             ticket.clone(),
             Ticket {
                 station: station.clone(),
-                status: TicketStatus::Open,
+                owner: owner.clone(),
+                signed_off_by: None,
             },
         );
         drop(guard);
+    }
+
+    /// The number of open tickets.
+    #[must_use]
+    pub fn open_tickets(&self) -> usize {
+        self.book().tickets.len()
     }
 
     /// The state of `ticket`, if it is open for `station`.
@@ -229,7 +266,7 @@ impl GaugeDesk {
             .tickets
             .get(ticket)
             .filter(|t| &t.station == station)
-            .map(|t| t.status)
+            .map(Ticket::status)
     }
 
     /// The station of an open ticket.
@@ -238,18 +275,22 @@ impl GaugeDesk {
         self.book().tickets.get(ticket).map(|t| t.station.clone())
     }
 
-    /// Sign off `ticket`. Returns its station.
+    /// `hydrologist` signs off `ticket`. Returns its station.
     ///
     /// # Errors
     ///
     /// [`DeskError::UnknownTicket`] when the ticket is not open.
-    pub fn sign_off(&self, ticket: &SignOffTicket) -> Result<StationSlug, DeskError> {
+    pub fn sign_off(
+        &self,
+        ticket: &SignOffTicket,
+        hydrologist: &HydrologistId,
+    ) -> Result<StationSlug, DeskError> {
         let mut book = self.book();
         let open = book
             .tickets
             .get_mut(ticket)
             .ok_or(DeskError::UnknownTicket)?;
-        open.status = TicketStatus::SignedOff;
+        open.signed_off_by = Some(hydrologist.clone());
         let station = open.station.clone();
         drop(book);
         Ok(station)
@@ -274,18 +315,16 @@ impl GaugeDesk {
         offset: OffsetCm,
     ) -> Result<Calibration, DeskError> {
         let mut book = self.book();
-        let status = book
+        let open = book
             .tickets
             .get(ticket)
             .filter(|t| &t.station == station)
-            .map(|t| t.status)
             .ok_or(DeskError::UnknownTicket)?;
-        if status != TicketStatus::SignedOff {
-            return Err(DeskError::NotSignedOff);
-        }
+        let signed_off_by = open.signed_off_by.clone().ok_or(DeskError::NotSignedOff)?;
         book.tickets.remove(ticket);
         let calibration = Calibration {
             station: station.clone(),
+            signed_off_by,
             observed_cm,
             offset_cm: offset.get(),
             corrected_cm: i64::from(observed_cm) + i64::from(offset.get()),
