@@ -25,7 +25,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - run: python3 -m unittest tools.tests.test_drill
+      - run: python3 -m unittest discover -s tools/tests -t .
 
   coverage:
     name: basin coverage (85% lines)

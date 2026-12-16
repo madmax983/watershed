@@ -1,6 +1,6 @@
 """Unit tests for the drill runner and the verdicts of its checks.
 
-Run: `python3 -m unittest tools.tests.test_drill`
+Run: `python3 -m unittest discover -s tools/tests -t .`
 
 These tests start no basin. A fake basin gives each check the answers that
 a broken build would give, and the test asks: does the check see it?
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -18,7 +19,8 @@ from pathlib import Path
 from unittest import mock
 
 from tools.drill import __main__ as runner
-from tools.drill import act1_headwaters, act2_basin, act3_drought, act6_canary, core, ridealong
+from tools.drill import (act1_headwaters, act2_basin, act3_drought, act6_canary, act7_gauge_reader,
+                         core, ridealong)
 
 STRANGER_ID = "a" * 64
 
@@ -289,6 +291,96 @@ class Act6Cleanup(unittest.TestCase):
                 act6_canary._release_run()
         self.assertEqual(stopped, [stable])
         self.assertFalse((work / "bin").exists())
+
+
+class Act7Cleanup(unittest.TestCase):
+    """A second reader that does not start stops the first (no leak)."""
+
+    def test_a_failed_second_start_stops_the_first_reader(self):
+        first = mock.Mock(name="reader a")
+        made = []
+
+        def reader(_binary, work, _callers, _hydrologists):
+            if made:
+                raise RuntimeError("the gauge reader did not start")
+            made.append(work)
+            return first
+
+        with mock.patch.object(act7_gauge_reader, "cargo_bin", lambda *_a: Path("bin")), \
+                mock.patch.object(act7_gauge_reader, "scratch", lambda: Path(tempfile.mkdtemp())), \
+                mock.patch.object(act7_gauge_reader, "Reader", reader):
+            with self.assertRaises(RuntimeError):
+                act7_gauge_reader.drill_real_process(ctx_with(FakeBasin()))
+        first.stop.assert_called_once_with()
+
+
+SIX = {s: {"state": "flowing"} for s in ("alder", "birch", "cedar", "dunlin", "elm", "fen")}
+
+
+def console_page(standby=b'<p id="standby" class="state-flowing">Standby: standing by; sees 8 members</p>',
+                 restarts=6) -> bytes:
+    stations = b"".join(b'<g class="station">' for _ in range(6))
+    buttons = b"".join(b'<button hx-post="/console/stations/s/restart">' for _ in range(restarts))
+    return stations + standby + buttons
+
+
+class ConsoleShowsSix(unittest.TestCase):
+    """R1: act2.console_shows_six_stations_and_standby reads the HTML."""
+
+    def run_check(self, page):
+        basin = FakeBasin(report={"stations": SIX, "standby": {"members": 8}},
+                          gets={"/console": (200, {}, page)})
+        with mock.patch.object(act2_basin, "wait_for", quick_wait):
+            return act2_basin.console_shows(ctx_with(basin))
+
+    def test_a_page_without_the_standby_fails(self):
+        ok, detail = self.run_check(console_page(standby=b""))
+        self.assertFalse(ok, detail)
+
+    def test_a_standby_that_does_not_answer_fails(self):
+        ok, detail = self.run_check(console_page(
+            standby=b'<p id="standby" class="state-dry">Standby: not answering</p>'))
+        self.assertFalse(ok, detail)
+
+    def test_a_page_with_five_restart_controls_fails(self):
+        ok, detail = self.run_check(console_page(restarts=5))
+        self.assertFalse(ok, detail)
+
+    def test_six_stations_the_standby_and_six_restarts_pass(self):
+        ok, detail = self.run_check(console_page())
+        self.assertTrue(ok, detail)
+
+
+class GivebackTimeout(unittest.TestCase):
+    """The giveback POST waits longer than the standby's graceful stop."""
+
+    def graceful_stop_s(self) -> int:
+        src = (core.ROOT / "crates" / "watershed-confluence" / "src" / "supervisor.rs").read_text()
+        found = re.search(r"GRACEFUL_STOP: Duration = Duration::from_secs\((\d+)\)", src)
+        self.assertIsNotNone(found)
+        return int(found.group(1))
+
+    def test_the_handover_timeout_is_above_the_graceful_stop(self):
+        self.assertGreater(act3_drought.HANDOVER_TIMEOUT_S, self.graceful_stop_s())
+
+    def test_the_giveback_post_uses_the_handover_timeout(self):
+        seen = {}
+
+        def post(path, body=None, **kw):
+            seen[path] = kw.get("timeout", 10)
+            return (200, {}, b"")
+
+        basin = FakeBasin()
+        basin.post = post
+        act3_drought.give_back(basin)
+        self.assertEqual(seen, {f"/console/stations/{act3_drought.STATION}/giveback":
+                                act3_drought.HANDOVER_TIMEOUT_S})
+
+    def test_a_timed_out_giveback_does_not_raise(self):
+        basin = FakeBasin(posts={f"/console/stations/{act3_drought.STATION}/giveback":
+                                 (0, {}, b"timed out")})
+        status = act3_drought.give_back(basin)
+        self.assertEqual(status, 0)
 
 
 class Scratch(unittest.TestCase):

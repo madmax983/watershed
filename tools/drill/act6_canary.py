@@ -20,8 +20,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .core import (
-    ROOT, SKIP, TARGET, autumn, check, clean_env, free_port, run, scratch, stop,
-    unix_http, wait_for,
+    ROOT, SKIP, TARGET, autumn, check, clean_env, free_port, registry_crate, run, scratch,
+    stop, unix_http, wait_for,
 )
 
 STAGE = "act6"
@@ -33,8 +33,8 @@ VARIANT_HEADER = "x-watershed-variant"
 FORM = "application/x-www-form-urlencoded"
 GRID_MINUTES = 20
 PG_BIN = Path("/usr/lib/postgresql/16/bin")
-MIGRATION = Path("/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/autumn-web-0.12.0"
-                 "/migrations/20260530300000_create_experiments/up.sql")
+MIGRATION = (registry_crate("autumn-web-0.12.0") / "migrations"
+             / "20260530300000_create_experiments" / "up.sql")
 TRIAGE_FAMILY = "gauge form: the layout template is missing"
 
 # The request mix, after the changelog recipes: a busy read route, a quiet
@@ -574,6 +574,8 @@ def _seed(pg: Postgres, db: str, assignments: dict[str, str]) -> None:
         out = pg.sql("postgres", step)
         if out.returncode != 0:
             raise RuntimeError(out.stderr)
+    if not MIGRATION.exists():
+        raise RuntimeError(f"{MIGRATION} is not in the cargo registry")
     out = pg.sql(db, MIGRATION.read_text())
     if out.returncode != 0:
         raise RuntimeError(f"migration: {out.stderr[-800:]}")

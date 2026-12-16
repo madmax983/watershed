@@ -15,7 +15,9 @@ Kinds:
 
 Each Bug and Claim finding has an upstream issue draft in
 [`docs/upstream/`](docs/upstream/). The index there maps each finding to its
-draft. The drafts are not filed yet. Filing needs the maintainer's account.
+draft. R12 asks for filed issues. None of the 24 drafts is filed: GitHub
+access in this build is scoped to the Watershed repository, and filing needs
+the maintainer's account on the Autumn tracker.
 
 ## Summary
 
@@ -111,7 +113,13 @@ counters yet. F-10 shows the one-member view that goes with it.
 
 ### F-6. A wire client base URL does not allow the peer
 An `iroh://` base URL in `wire_client!` does not authorize the peer. The peer
-must also be in `allowed_peers`. Check: `act2.call_to_unlisted_peer_fails`.
+must also be in `allowed_peers`. Check: `act2.call_to_unlisted_peer_fails`
+(the `iroh://` client gate refuses a peer that the app does not list).
+
+A named client is different: an `iroh://` URL in `[http.client.base_urls]`
+names its peer, so the client gate lets the call through
+(`http_client/client.rs` `names_iroh_peer`, `request.rs:703`). Check:
+`act2.base_urls_client_over_iroh` (PITCH row 20).
 
 ### F-7. No server mode without a listener
 Autumn always binds HTTP. `[server] unix_socket` replaces the TCP bind, so a
@@ -140,8 +148,11 @@ scripts. Watershed runs `EXPLAIN QUERY PLAN` itself (`ridealong.ledger_eqp_gate`
 `RetryInput::into_input` (`mcp.rs:2877-2891`) checks the seal only if
 `requestState` is present. Input responses with no state go to the handler,
 so a tool must require its sealed state. `calibrate_gauge` does. A URL
-elicitation "accept" means only consent; the sign-off is checked on the
-server. Tests: `crates/watershed-gauge-reader/tests/gauge_reader/calibrate.rs`.
+elicitation "accept" means only consent. The server checks the sign-off by a
+hydrologist's desk key, which the MCP caller does not hold, and records who
+signed off (`signed_off_by`). Tests:
+`crates/watershed-gauge-reader/tests/gauge_reader/calibrate.rs`; check
+`act7.who_may_call_and_sign_off`.
 
 ### F-13. MCP state expiry can be tested only under `TestApp`
 Expiry uses `state.clock()` (`mcp.rs:2711`). `AppBuilder` has no clock hook,
@@ -192,6 +203,13 @@ The app signs `v1=hex(HMAC-SHA256(ts + "." + body))` itself:
 The node's start-up probe copies security and CSP headers, not CORS.
 `autumn edge ttfb --divergence-only` exits 1 until the node gets
 `--response-header 'access-control-allow-origin: *'`.
+
+The drill no longer shows this. The confluence turns CORS off in every
+profile, so act4 starts the node with no `--response-header`. To reproduce:
+start an Autumn origin with `AUTUMN_CORS__ALLOWED_ORIGINS='*'`, start
+`autumn edge serve` against it with no `--response-header`, and run
+`autumn edge ttfb --divergence-only`: it exits 1. Start the node again with
+`--response-header 'access-control-allow-origin: *'`: it exits 0.
 
 ### F-23. `autumn build` needs an origin binary in the edge crate
 `build.rs` (`find_binary`) runs the package's origin binary with
@@ -268,6 +286,13 @@ missing. `Plan::create` makes it. Regression test: `tests/plan.rs`.
 ### F-39. A takeover takes about 30 s with `lease_secs = 3`
 Kill, lease lapse, standby boot, restore of both fleets, ready: about 5 s
 alone, 30 s in the drill.
+
+Most of the 30 s is not the fleet. A restarted process keeps its endpoint id
+and port. The confluence's iroh client keeps the QUIC connection to the dead
+process until the 30 s idle timeout ends. Observed: the new process answered
+on its Unix socket at once, but the confluence heard nothing over iroh for
+about 30 s. A restart has the same delay. So `gauges::BOOT_DEADLINE` is 90 s;
+with 30 s, `act2.kill_marks_dry_and_restart_flows` failed. See also F-4.
 
 ### F-40. SpaceSaving has no merge; a Reservoir merge is random
 The changelog says "sketches of one shape merge". `heavy_hitters.rs` has no

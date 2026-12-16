@@ -38,9 +38,28 @@ def console_shows(ctx):
             and basin.report()["standby"] is not None
 
     ok = wait_for("six flowing stations", flowing, 120)
+    # The standby answers some time after it starts: poll the page.
+    shown = wait_for("the console with the standby", lambda: _console_complete(basin), 60)
     status, _, page = basin.get("/console")
-    ok = ok and status == 200 and page.count(b'class="station') >= 6
-    return ok, f"stations={sorted(_stations(basin))} console={status}"
+    return ok and shown, (f"stations={sorted(_stations(basin))} console={status} "
+                          f"{_console_parts(page)}")
+
+
+def _console_parts(page: bytes) -> dict[str, int | bool]:
+    """What R1 reads in the console HTML (crates/watershed-ui console.rs, river_map.rs)."""
+    return {
+        "stations": page.count(b'class="station'),
+        "standby": b'id="standby"' in page,
+        "standing_by": b"Standby: standing by" in page,
+        "restart_controls": page.count(b'/restart"'),
+    }
+
+
+def _console_complete(basin) -> bool:
+    status, _, page = basin.get("/console")
+    parts = _console_parts(page)
+    return status == 200 and parts["stations"] >= 6 and parts["standby"] \
+        and parts["standing_by"] and parts["restart_controls"] == 6
 
 
 @check("act2", "every_member_sees_eight", needs_basin=True)

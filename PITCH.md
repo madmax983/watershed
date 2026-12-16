@@ -15,12 +15,16 @@ act shows one failure and the check that sees it.
 | 7 The gauge reader | An MCP tool asks first; a replay is refused. | R10 |
 
 Run it: `./verify.sh` (all steps) or `python3 -m tools.drill` (the drill only).
+Step 7 of `verify.sh` judges the table below over both drill runs (R11).
 
 ## Coverage
 
 Each row names one drill check (`stage.name`, see `python3 -m tools.drill
 --list`). The drill fails if a named check is missing or did not pass. A
-waiver is not a pass.
+waiver is not a pass. `verify.sh` runs the drill two times: step 6 writes
+`target/drill/results-main.json` and step 7 writes
+`target/drill/results-act4do.json`. Step 7 then merges both into
+`target/drill/results.json` and judges every row.
 
 | # | Area | Entry | Act | Check |
 |---|---|---|---|---|
@@ -37,13 +41,13 @@ waiver is not a pass.
 | 11 | iroh | `serve_app` serves the app to peers over h3, with `IrohPeer`/`OptionalIrohPeer` | 2 | check: `act2.iroh_forward_reaches_actuator` |
 | 12 | iroh | `[iroh] relay` takes one URL, a CSV or a list | ride-along | check: `iroh.relay_and_lookup_config_forms` |
 | 13 | iroh | An env relay mode other than custom clears the TOML relay URLs | ride-along | check: `iroh.relay_and_lookup_config_forms` |
-| 14 | doctor | The iroh check fails on a relay that boot refuses and shows the modes | 2 | check: `act2.doctor_passes_iroh_and_fails_without_allowed_peers` |
+| 14 | doctor | The iroh check fails on a relay that boot refuses and shows the modes | ride-along | check: `iroh.doctor_reports_iroh_and_cluster_risks` |
 | 15 | iroh | One endpoint per process, dialed by key, key file 0600 | ride-along | check: `iroh.key_file_mode_and_identity` |
 | 16 | cluster | `transport="iroh"`, the seed format, and `reason="sender"` drops | 2 | check: `act2.every_member_sees_eight` |
-| 17 | cluster | Known-peer admission and the `accept_any_iroh_peer` opt-in | 2 | check: `act2.stranger_is_refused_and_counted` |
+| 17 | cluster | Known-peer admission and the `accept_any_iroh_peer` opt-in | ride-along | check: `iroh.cluster_admission_and_shared_total` |
 | 18 | iroh | No TLS session tickets, so the endpoint never sends 0-RTT | ride-along | check: `iroh.zero_rtt_is_not_sent` |
 | 19 | doctor | The iroh check: `serve_app` with no peers fails, and the warnings are joined | ride-along | check: `iroh.doctor_reports_iroh_and_cluster_risks` |
-| 20 | http-client | `iroh://` URLs, and `base_urls` makes a named client or wire_client call over iroh | 2 | check: `act2.call_to_unlisted_peer_fails` |
+| 20 | http-client | `iroh://` URLs, and `base_urls` makes a named client or wire_client call over iroh | 2 | check: `act2.base_urls_client_over_iroh` |
 | 21 | iroh | `Gateway` is a local HTTP/1.1 port to one iroh peer | ride-along | check: `iroh.gateway_to_one_peer` |
 | 22 | cli/iroh | `autumn iroh id` prints the CLI's own id | 2 | check: `act2.iroh_id_matches_plan` |
 | 23 | cli/iroh | `autumn iroh forward <peer>` opens a loopback port to a serve_app peer | 2 | check: `act2.iroh_forward_reaches_actuator` |
@@ -111,17 +115,9 @@ the Autumn feature, and 2 are substitutes.
   canary lines onto a 20-minute grid. The unmoved run exits 0, as documented.
 - 11: Only `IrohPeer` has a check. No Watershed code uses
   `OptionalIrohPeer`.
-- 14: The named check removes only `allowed_peers` (entry 19). The relay
-  cases (an `http` relay that boot refuses, and the relay and lookup modes)
-  are in `iroh.doctor_reports_iroh_and_cluster_risks`.
 - 16: `transport="iroh"` and the seed format run on the basin. No check
   forges a sender. `reason="sender"` is checked only as a metric that stays
   at 0 (`iroh.basin_sender_counter_and_members`).
-- 17: The basin sets `allowed_peers`, and that replaces known-peer admission
-  (F-3). So the named check tests the allow list. Known-peer admission and
-  `accept_any_iroh_peer` are tested in `iroh.cluster_admission_and_shared_total`.
-- 20: The check calls over `iroh://` with a `wire_client!` base URL. No
-  named client uses `[http.client.base_urls]`.
 - 25: The n0 relay and n0 DNS need third-party hosts. R14 forbids them in a
   default run, so `iroh.n0_relay_and_dns` skips.
 - 33, 34: The Durable Object stage runs the generated bundle on Node with a
@@ -129,3 +125,23 @@ the Autumn feature, and 2 are substitutes.
 - 37: Only the 502 page is checked. No check makes the node answer 400, 500
   or 501.
 - 53: Only `dev --ui` has a check. `--with-ui` has no check.
+- 55: `ridealong.pq_tls_external_clients` connects with Python's `ssl`. It
+  skips where Python's OpenSSL is older than 3.5, which has no ML-KEM (CI on
+  ubuntu-24.04 has 3.0). The named check, `ridealong.pq_tls_tests`, runs
+  the Rust tests: the ML-KEM-only (`post_quantum_only`) listener takes a
+  hybrid client and refuses a classical client.
+
+## Supporting checks
+
+These checks are not named in the table. They add evidence to a row.
+
+- 8: `act7.who_may_call_and_sign_off`: a caller needs a token, and only a
+  hydrologist's desk key signs off.
+- 14: `act2.doctor_passes_iroh_and_fails_without_allowed_peers` runs
+  doctor on a basin station's config: it passes, and it fails with no
+  `allowed_peers`.
+- 17: The basin sets `allowed_peers`, and that replaces known-peer
+  admission (F-3). `act2.stranger_is_refused_and_counted` tests the allow
+  list on the running basin.
+- 20: `act2.call_to_unlisted_peer_fails`: the `iroh://` client gate
+  refuses a peer that the app does not list (F-6).

@@ -3,7 +3,10 @@
 Watershed is a demo of Autumn 0.12.0. It runs one river basin on one Linux
 machine: six gauging stations, a standby and a confluence. Seven acts show
 each `### Added` entry of the 0.12.0 changelog, with one failure each and the
-check that sees it. [`PITCH.md`](PITCH.md) maps all 62 entries to checks.
+check that sees it. [`PITCH.md`](PITCH.md) gives each of the 62 entries a
+drill check. 60 rows check the Autumn feature. Rows 10 and 18 are
+substitutes: count them as waivers. Some rows have parts with no check (see
+"Partial checks" in `PITCH.md`).
 [`FINDINGS.md`](FINDINGS.md) lists where Autumn differs from its changelog.
 
 ## Start the basin
@@ -13,11 +16,39 @@ tools/basin.sh
 ```
 
 The script builds the station and the confluence, then starts the
-confluence. `cargo run -p watershed-confluence` alone does not build the
-station binary. The drill starts its basin with this command (R1). Open
+confluence. The confluence alone does not build the station binary. The
+drill starts its basin with this command (R1). Open
 <http://localhost:3000/console>. The confluence starts every station,
 the standby and (on request) a stranger. The console controls are rain, kill,
 freeze, thaw, restart, flood, takeover, giveback and the stranger.
+
+A takeover works for any station. The supervisor points each upstream
+station at the standby, and back to the station after the giveback. The
+console does not show the takeover control while the standby serves another
+station.
+
+## Access
+
+- The console, `/api/*` and the supervisor routes answer only a direct
+  loopback caller. A request that comes through an edge node (it has a
+  proxy header such as `x-forwarded-host`) gets 403. A remote edge must
+  forward only `/s/*`, `/me/*`, `/static/*` and `/_autumn/csrf` to the
+  confluence.
+- The console controls (kill, freeze, thaw, restart, rain, stranger) and
+  `POST /api/dial` answer 403 to a browser request from another origin.
+- Edge sign-in needs the seeded reader. The reader name, its password and
+  the admin token are in `<run dir>/edge-seed.json` (default
+  `.watershed/edge-seed.json` in the working directory, mode 0600). The
+  first start makes the file.
+  Do not print or paste the values.
+- `POST /api/edge/target` needs the header `x-watershed-admin-token` with
+  the admin token. A publish target that is not loopback must be in
+  `WATERSHED_EDGE_HOSTS` (comma separated).
+- The gauge reader needs `WATERSHED_GAUGE_CALLERS='name=token,...'` (MCP
+  bearer tokens, 16 or more characters) and
+  `WATERSHED_GAUGE_HYDROLOGISTS='name=key,...'` (desk keys for the sign-off
+  page, also 16 or more characters). The two lists must not share a secret. With neither set, the
+  process starts but refuses every tool call and every sign-off.
 
 ## How it fits
 
@@ -96,7 +127,15 @@ python3 -m tools.drill --stage act2
 It writes `target/drill/results.json` (or the file that `--out` names). Its
 last check fails if a check that `PITCH.md` names is not registered, or did
 not pass. `python3 -m tools.drill --merge A.json B.json` judges the matrix
-over two partial runs.
+over two partial runs. `verify.sh` writes `target/drill/results-main.json`
+(step 6) and `target/drill/results-act4do.json` (step 7), then merges them
+into `target/drill/results.json` and judges the full matrix (step 7, R11).
+
+The tool self-tests:
+
+```bash
+python3 -m unittest discover -s tools/tests -t .
+```
 
 ## What it needs
 

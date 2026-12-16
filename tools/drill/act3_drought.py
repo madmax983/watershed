@@ -23,6 +23,15 @@ from .core import ROOT, SKIP, TARGET, check, run, unix_http, wait_for
 
 STATION = "alder"  # a headwater: rain reaches it straight from the console
 FLOOD_READINGS = 6  # FLOOD_BURSTS in crates/watershed-confluence/src/drought.rs
+# A takeover or a giveback stops a process gracefully (GRACEFUL_STOP, 30 s,
+# in crates/watershed-confluence/src/supervisor.rs). The HTTP call waits longer.
+HANDOVER_TIMEOUT_S = 75
+
+
+def give_back(basin) -> int:
+    """POST the giveback of STATION. Give the HTTP status; 0 when the call
+    timed out. The caller then waits for `served_by`, not for this answer."""
+    return basin.post(f"/console/stations/{STATION}/giveback", timeout=HANDOVER_TIMEOUT_S)[0]
 
 
 # The shared target directory is also built from other worktrees. Their
@@ -212,7 +221,8 @@ def takeover(ctx):
         return False, f"the hydro bound did not pass the count of {hydro_before} rows"
     epoch_before = _ledger(basin).get("epoch")
     basin.post("/console/flood")
-    status, _, page = basin.post(f"/console/stations/{STATION}/takeover")
+    status, _, page = basin.post(f"/console/stations/{STATION}/takeover",
+                                 timeout=HANDOVER_TIMEOUT_S)
     if status != 200:
         return False, f"takeover answered {status}: {page[:200]!r}"
     detail = {"console_says_standby": b"served by standby" in page}
@@ -252,7 +262,7 @@ def takeover(ctx):
         detail["binary_replaced_during_check"] = _replaced()
         _ensure_own_build()
         served_covered = _ever_covered(_ledger(basin))
-        basin.post(f"/console/stations/{STATION}/giveback")
+        detail["giveback_status"] = give_back(basin)
         back = wait_for("the station back", lambda: _ledger(basin)["served_by"] == STATION
                         and _ledger(basin)["ready"]
                         and served_covered <= _present(_ledger(basin), "stale"), 120)
@@ -364,7 +374,7 @@ def model_tests(ctx):
 
 @check("act3", "coverage_model_verifies")
 def verus(ctx):
-    """V-3 (verus/src/coverage.rs) verifies when Verus is on PATH. CI runs it."""
+    """V-1 (verus/src/coverage.rs) verifies when Verus is on PATH. CI runs it."""
     if shutil.which("verus") is None:
         return SKIP, "verus is not on PATH; the CI job 'Verus models V-1 to V-3' runs it"
     out = run([str(ROOT / "tools" / "verus.sh")], cwd=ROOT, timeout=1800)

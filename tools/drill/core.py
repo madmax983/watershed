@@ -82,6 +82,21 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None,
         return subprocess.CompletedProcess(cmd, 127, "", str(err))
 
 
+def cargo_home() -> Path:
+    """CARGO_HOME, or `~/.cargo` when it is not set."""
+    home = os.environ.get("CARGO_HOME")
+    return Path(home) if home else Path.home() / ".cargo"
+
+
+def registry_crate(name: str) -> Path:
+    """The source directory of crate `name` (such as `autumn-web-0.12.0`)
+    in the cargo registry. The first index under `registry/src` that has it
+    wins. When no index has it, the path does not exist; the caller checks."""
+    src = cargo_home() / "registry" / "src"
+    found = sorted(src.glob(f"*/{name}"))
+    return found[0] if found else src / name
+
+
 def autumn() -> str | None:
     """The `autumn` CLI, or None."""
     return shutil.which("autumn")
