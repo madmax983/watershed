@@ -12,7 +12,7 @@
 //! - The form variant rotation gives `control` 3 of each 5 new observers,
 //!   but the experiment declares 50/50 (`experiments srm`).
 //!
-//! The fourth fault of the act, `Level::stage_cm` not sent, is in
+//! The fifth fault of the act, `Level::stage_cm` not sent, is in
 //! [`crate::api::Level`].
 
 use std::collections::HashMap;

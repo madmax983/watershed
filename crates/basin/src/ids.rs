@@ -58,11 +58,40 @@ impl StationSlug {
         Ok(Self(s))
     }
 
+    /// Make a slug from fixed text. The caller checks `s` with
+    /// [`is_valid`] in a const assertion, so a bad slug does not compile.
+    pub(crate) fn from_checked(s: &'static str) -> Self {
+        Self(s.to_owned())
+    }
+
     /// The slug as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Whether `s` obeys every slug rule. [`StationSlug::new`] accepts the
+/// same slugs. It is `const`, so a const assertion can check fixed slugs.
+#[must_use]
+pub const fn is_valid(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > MAX_SLUG_LEN || !b[0].is_ascii_lowercase() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let hyphen = c == b'-';
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || hyphen) {
+            return false;
+        }
+        if hyphen && (i + 1 == b.len() || b[i + 1] == b'-') {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 impl TryFrom<String> for StationSlug {

@@ -30,7 +30,7 @@ fn fleet(dir: &std::path::Path, vol: &str, restore_missing: bool) -> DatabaseFle
     let config = common::config(&dir.join(vol), restore_missing);
     let fleet = DatabaseFleet::with_engine(&config, HydroEngine::default())
         .expect("the fleet builds")
-        .named(hydro_name())
+        .named(hydro_name().expect("hydro is a fleet name"))
         .expect("a fresh fleet takes a name");
     let replication = common::replication(dir, restore_missing, common::system_clock())
         .with_replica_key(
@@ -190,7 +190,10 @@ fn the_hydro_config_moves_the_root_and_sets_the_template() {
     assert_eq!(config.root, hydro_root.display().to_string());
     assert_eq!(config.replica_key.as_deref(), Some(HYDRO_REPLICA_KEY));
     assert!(config.restore_missing, "the standby setting carries over");
-    assert_eq!(hydro_name().as_str(), "hydro");
+    assert_eq!(
+        hydro_name().expect("hydro is a fleet name").as_str(),
+        "hydro"
+    );
 }
 
 /// A sink that does not know the hydro files.
@@ -216,7 +219,7 @@ async fn the_lake_gives_generations_members_and_the_default_check_refuses() {
     let config = common::config(&tmp.path().join("vol-a"), false);
     let fleet = DatabaseFleet::with_engine(&config, HydroEngine::default())
         .expect("fleet")
-        .named(hydro_name())
+        .named(hydro_name().expect("hydro is a fleet name"))
         .expect("name");
     let replication = common::replication(tmp.path(), false, common::system_clock())
         .with_replica_key(
@@ -225,7 +228,7 @@ async fn the_lake_gives_generations_members_and_the_default_check_refuses() {
         .expect("fits")
         .with_tombstones(Arc::new(
             FleetTombstones::new(common::control_pool(tmp.path()), common::system_clock())
-                .for_fleet(Some(hydro_name())),
+                .for_fleet(Some(hydro_name().expect("hydro is a fleet name"))),
         ));
     let (fleet, replication) = common::replicated(fleet, replication);
     for station in ["alder", "birch"] {

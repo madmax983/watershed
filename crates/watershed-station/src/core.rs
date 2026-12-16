@@ -3,6 +3,7 @@
 //! This module has no I/O. The handlers in [`crate::api`] call it.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use basin::flow::FlowRule;
@@ -45,12 +46,46 @@ impl Role {
     }
 }
 
-#[derive(Debug, Default)]
+/// What one reading changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// The rain on this station, in millimetres.
+    Rain {
+        /// Rain, in millimetres.
+        mm: u32,
+    },
+    /// The discharge that one upstream station reports.
+    Inflow {
+        /// The upstream station.
+        from: StationSlug,
+        /// Its discharge, in litres per second.
+        discharge_lps: u32,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
 struct Inner {
     rain_mm: u32,
     inflows: BTreeMap<StationSlug, u32>,
     readings: u64,
     at_ms: u64,
+}
+
+impl Inner {
+    /// Apply one reading.
+    fn take(&mut self, change: &Change, at_ms: u64) {
+        match change {
+            Change::Rain { mm } => self.rain_mm = *mm,
+            Change::Inflow {
+                from,
+                discharge_lps,
+            } => {
+                self.inflows.insert(from.clone(), *discharge_lps);
+            }
+        }
+        self.at_ms = at_ms;
+        self.readings = self.readings.saturating_add(1);
+    }
 }
 
 /// The state of one station process.
@@ -59,6 +94,8 @@ pub struct StationCore {
     role: Role,
     rule: FlowRule,
     inner: Mutex<Inner>,
+    /// Held by [`StationCore::record`] from the change to the commit.
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl StationCore {
@@ -69,6 +106,7 @@ impl StationCore {
             role,
             rule: FlowRule::default(),
             inner: Mutex::new(Inner::default()),
+            turn: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -103,33 +141,71 @@ impl StationCore {
         self.level_of(&inner)
     }
 
-    /// Set the rain on this station and commit one reading.
+    /// Set the rain on this station and count one reading. Nothing keeps
+    /// it: a handler uses [`Self::record`].
     ///
     /// Returns the new level. `None` if this process is not a station.
     pub fn rain(&self, mm: u32, at_ms: u64) -> Option<Level> {
+        self.apply(&Change::Rain { mm }, at_ms)
+    }
+
+    /// Set the discharge that an upstream station reports, and count one
+    /// reading. Nothing keeps it: a handler uses [`Self::record`].
+    ///
+    /// Returns the new level. `None` if this process is not a station.
+    pub fn inflow(&self, from: StationSlug, discharge_lps: u32, at_ms: u64) -> Option<Level> {
+        self.apply(
+            &Change::Inflow {
+                from,
+                discharge_lps,
+            },
+            at_ms,
+        )
+    }
+
+    /// Apply one reading now, with no commit.
+    fn apply(&self, change: &Change, at_ms: u64) -> Option<Level> {
         self.role.slug()?;
         let mut inner = self.lock();
-        inner.rain_mm = mm;
-        inner.at_ms = at_ms;
-        inner.readings = inner.readings.saturating_add(1);
+        inner.take(change, at_ms);
         let level = self.level_of(&inner);
         drop(inner);
         level
     }
 
-    /// Record the discharge that an upstream station reports, and commit one
-    /// reading.
+    /// Take one reading: keep it first, then show it.
     ///
-    /// Returns the new level. `None` if this process is not a station.
-    pub fn inflow(&self, from: StationSlug, discharge_lps: u32, at_ms: u64) -> Option<Level> {
-        self.role.slug()?;
-        let mut inner = self.lock();
-        inner.inflows.insert(from, discharge_lps);
-        inner.at_ms = at_ms;
-        inner.readings = inner.readings.saturating_add(1);
-        let level = self.level_of(&inner);
-        drop(inner);
-        level
+    /// `keep` gets the level that the change makes, before the station
+    /// shows it. If `keep` fails, the station does not change. Readings
+    /// take turns, so the store keeps levels in the order that the station
+    /// shows them. Returns `Ok(None)`, and calls nothing, if this process
+    /// is not a station.
+    ///
+    /// # Errors
+    ///
+    /// The error of `keep`.
+    pub async fn record<F, Fut, E>(
+        &self,
+        change: Change,
+        at_ms: u64,
+        keep: F,
+    ) -> Result<Option<Level>, E>
+    where
+        F: FnOnce(Level) -> Fut,
+        Fut: Future<Output = Result<(), E>>,
+    {
+        let _turn = self.turn.lock().await;
+        let next = {
+            let mut next = self.lock().clone();
+            next.take(&change, at_ms);
+            next
+        };
+        let Some(level) = self.level_of(&next) else {
+            return Ok(None);
+        };
+        keep(level.clone()).await?;
+        self.lock().take(&change, at_ms);
+        Ok(Some(level))
     }
 
     /// Take up the count and the time of readings that a restore brought

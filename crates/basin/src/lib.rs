@@ -3,6 +3,9 @@
 //! The executable models here mirror the Verus models in `verus/src/`.
 //! Property tests in `tests/` bind each model to its code.
 
+// No panic in production code: a fault is a typed error.
+#![warn(clippy::unreachable, clippy::panic)]
+
 pub mod admission;
 pub mod coverage;
 pub mod flow;

@@ -17,12 +17,13 @@ use std::time::Duration;
 use autumn_web::db::fleet::DatabaseFleet;
 use autumn_web::db::fleet_replication::FleetReplication;
 use autumn_web::fleet_layout::{FleetMode, ReplicaKeyTemplate};
+use autumn_web::lock::FencingToken;
 use autumn_web::time::{ClockSource, TickingClock, Timestamp};
 use basin::coverage::{Commit, Coverage, World};
 use basin::ids::StationSlug;
 use proptest::prelude::*;
 use watershed_station::hydro::{HYDRO_REPLICA_KEY, HydroEngine, hydro_config, hydro_name};
-use watershed_station::store::{NewReading, ReadingStore, StoredReading};
+use watershed_station::store::{NewReading, ReadingStore, StoredReading, from_fleet};
 
 struct Volume {
     store: ReadingStore,
@@ -65,7 +66,7 @@ async fn volume(dir: &Path, name: &str, restore: bool, clock: &Arc<TickingClock>
         HydroEngine::default(),
     )
     .expect("hydro fleet")
-    .named(hydro_name())
+    .named(hydro_name().expect("hydro is a fleet name"))
     .expect("name");
     let (hydro, hr) = common::replicated(
         hydro_fleet,
@@ -123,6 +124,35 @@ async fn a_commit_is_pending_then_covered() {
     let samples = a.store.samples().await.expect("samples");
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].id, r.id, "the hydro fleet has the same reading");
+}
+
+/// Each row is judged by the bound at the time of its judgement, not by a
+/// bound read before it. A later tick covers a row that an earlier bound
+/// leaves pending. A bound read after the judgement covers it too, so the
+/// coverage report reads its bounds last.
+#[tokio::test]
+async fn a_row_is_judged_by_the_bound_of_the_moment() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let clock = clock();
+    let a = volume(tmp.path(), "a", false, &clock).await;
+    a.tick().await;
+    let r = commit(&a, &clock, 1).await;
+    let early = a.store.bound().expect("a tick proved a bound");
+    a.tick().await;
+    assert_eq!(a.store.coverage(&r), Coverage::Covered);
+    let at =
+        Timestamp::from_nanosecond(i128::from(r.committed_at_ns.expect("time"))).expect("time");
+    let epoch = i64::try_from(r.epoch)
+        .ok()
+        .and_then(|e| FencingToken::try_from(e).ok());
+    assert_eq!(
+        from_fleet(early.coverage(at, epoch)),
+        Coverage::Pending,
+        "the early bound does not judge the row"
+    );
+    let late = a.store.bound().expect("bound");
+    assert_eq!(from_fleet(late.coverage(at, epoch)), Coverage::Covered);
+    assert!(late.through() >= early.through(), "a bound only grows");
 }
 
 /// Boundary: before the first tick there is no bound. A reading of this

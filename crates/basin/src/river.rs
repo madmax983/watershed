@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::flow::FlowRule;
-use crate::ids::StationSlug;
+use crate::ids::{StationSlug, is_valid};
 
 /// The most stations a river can have.
 ///
@@ -64,6 +64,41 @@ pub enum RiverError {
     TooMany(usize),
 }
 
+/// The stations of [`River::watershed`]: slug, downstream, map position.
+const WATERSHED: [(&str, Option<&str>, (u16, u16)); 6] = [
+    ("alder", Some("cedar"), (80, 60)),
+    ("birch", Some("cedar"), (80, 220)),
+    ("cedar", Some("elm"), (260, 140)),
+    ("dunlin", Some("elm"), (260, 320)),
+    ("elm", Some("fen"), (440, 230)),
+    ("fen", None, (620, 230)),
+];
+
+/// The topological order that [`River::new`] gives for [`WATERSHED`].
+/// A river test checks that the two agree.
+const WATERSHED_ORDER: [&str; 6] = ["alder", "birch", "dunlin", "cedar", "elm", "fen"];
+
+/// The mouth of [`WATERSHED`].
+const WATERSHED_MOUTH: &str = "fen";
+
+/// Every fixed slug is valid, or the crate does not compile.
+const _: () = {
+    let mut i = 0;
+    while i < WATERSHED.len() {
+        let (name, down, _) = WATERSHED[i];
+        assert!(is_valid(name), "a fixed station slug is not valid");
+        if let Some(down) = down {
+            assert!(is_valid(down), "a fixed downstream slug is not valid");
+        }
+        assert!(
+            is_valid(WATERSHED_ORDER[i]),
+            "a fixed order slug is not valid"
+        );
+        i += 1;
+    }
+    assert!(is_valid(WATERSHED_MOUTH), "the fixed mouth is not valid");
+};
+
 impl River {
     /// Make a river from station specs.
     ///
@@ -113,31 +148,18 @@ impl River {
     /// ```
     #[must_use]
     pub fn watershed() -> Self {
-        const SPECS: [(&str, Option<&str>, (u16, u16)); 6] = [
-            ("alder", Some("cedar"), (80, 60)),
-            ("birch", Some("cedar"), (80, 220)),
-            ("cedar", Some("elm"), (260, 140)),
-            ("dunlin", Some("elm"), (260, 320)),
-            ("elm", Some("fen"), (440, 230)),
-            ("fen", None, (620, 230)),
-        ];
-        let mut stations = Vec::with_capacity(SPECS.len());
-        for (name, down, position) in SPECS {
-            let (Ok(slug), Ok(downstream)) = (
-                StationSlug::new(name),
-                down.map(StationSlug::new).transpose(),
-            ) else {
-                unreachable!("the fixed slugs are valid; the river tests check them")
-            };
-            stations.push(StationSpec {
-                slug,
-                downstream,
-                position,
-            });
-        }
-        match Self::new(stations) {
-            Ok(river) => river,
-            Err(e) => unreachable!("the fixed river is valid; the river tests check it: {e}"),
+        let slug = StationSlug::from_checked;
+        Self {
+            stations: WATERSHED
+                .iter()
+                .map(|&(name, down, position)| StationSpec {
+                    slug: slug(name),
+                    downstream: down.map(slug),
+                    position,
+                })
+                .collect(),
+            order: WATERSHED_ORDER.iter().copied().map(slug).collect(),
+            mouth: slug(WATERSHED_MOUTH),
         }
     }
 
