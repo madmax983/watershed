@@ -155,6 +155,40 @@ pub struct MapView {
     pub total: u64,
     /// Cluster members each station sees, as text.
     pub members: String,
+    /// The standby. `None` when the basin has none.
+    #[serde(default)]
+    pub standby: Option<StandbyView>,
+}
+
+/// The standby process: a spare that can take over a station.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandbyView {
+    /// Cluster members the standby sees. `None` when it does not answer.
+    pub members: Option<usize>,
+    /// The station that the standby serves after a takeover.
+    pub serving: Option<StationSlug>,
+}
+
+impl StandbyView {
+    /// The standby's state in words.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match (&self.members, &self.serving) {
+            (None, _) => "not answering".to_owned(),
+            (Some(n), None) => format!("standing by; sees {n} members"),
+            (Some(n), Some(slug)) => format!("serves {slug}; sees {n} members"),
+        }
+    }
+
+    /// The text class for the standby's state.
+    #[must_use]
+    pub const fn class(&self) -> &'static str {
+        match (&self.members, &self.serving) {
+            (None, _) => "state-dry",
+            (Some(_), None) => "state-flowing",
+            (Some(_), Some(_)) => "state-restoring",
+        }
+    }
 }
 
 impl MapView {
@@ -186,6 +220,7 @@ impl MapView {
                 .collect(),
             total: 0,
             members: String::new(),
+            standby: None,
         }
     }
 

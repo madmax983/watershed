@@ -1,5 +1,9 @@
 //! The console: the map, the controls, and the JSON the drill reads.
 
+pub mod own_origin;
+
+pub use own_origin::OwnOrigin;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -12,7 +16,7 @@ use basin::lifecycle::{StationEvent, StationState};
 use basin::river::River;
 use serde::{Deserialize, Serialize};
 use watershed_station::api::{BASIN_TOTAL, DialResult};
-use watershed_ui::{MapView, console_page, river_map};
+use watershed_ui::{MapView, StandbyView, console_page, river_map};
 
 use crate::gauges::{self, CALL_TIMEOUT, Gauges, Membership, StationClient, StationStatus, now_ms};
 use crate::plan::{Member, Plan};
@@ -144,7 +148,27 @@ fn map_view(state: &AppState, console: &Console) -> MapView {
         map.total = cluster.counter(BASIN_TOTAL).get();
         map.members = format!("{} members in the cluster", cluster.members().len());
     }
+    if console.plan().member("standby").is_some() {
+        map.standby = Some(standby_view(console));
+    }
     map
+}
+
+/// The standby as the console shows it: what it sees, and what it serves.
+fn standby_view(console: &Console) -> StandbyView {
+    let members = console
+        .standby
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|m| m.members);
+    let serving = console
+        .river
+        .topo_order()
+        .iter()
+        .find(|slug| console.supervisor.served_by(slug.as_str()) == "standby")
+        .cloned();
+    StandbyView { members, serving }
 }
 
 fn page(title: &str, body: Markup) -> Markup {
@@ -196,10 +220,12 @@ fn refused(err: impl std::fmt::Display) -> AutumnError {
 ///
 /// # Errors
 ///
-/// 404 for an unknown station or action; 409 if the process refuses.
+/// 403 from another origin; 404 for an unknown station or action; 409 if
+/// the process refuses.
 #[post("/console/stations/{slug}/{action}")]
 #[public]
 pub async fn console_action(
+    _from: OwnOrigin,
     State(state): State<AppState>,
     Path((slug, action)): Path<(String, String)>,
 ) -> AutumnResult<Markup> {
@@ -238,10 +264,13 @@ pub async fn console_action(
 ///
 /// # Errors
 ///
-/// 409 if the process does not start.
+/// 403 from another origin; 409 if the process does not start.
 #[post("/console/stranger")]
 #[public]
-pub async fn console_stranger(State(state): State<AppState>) -> AutumnResult<Markup> {
+pub async fn console_stranger(
+    _from: OwnOrigin,
+    State(state): State<AppState>,
+) -> AutumnResult<Markup> {
     let console = console(&state)?;
     console
         .supervisor
@@ -255,10 +284,10 @@ pub async fn console_stranger(State(state): State<AppState>) -> AutumnResult<Mar
 ///
 /// # Errors
 ///
-/// 503 before the console is installed.
+/// 403 from another origin; 503 before the console is installed.
 #[post("/console/rain")]
 #[public]
-pub async fn console_rain(State(state): State<AppState>) -> AutumnResult<Markup> {
+pub async fn console_rain(_from: OwnOrigin, State(state): State<AppState>) -> AutumnResult<Markup> {
     let console = console(&state)?;
     let plan = console.plan().clone();
     for slug in console.river.headwaters() {
@@ -366,10 +395,12 @@ pub struct DialRequest {
 ///
 /// # Errors
 ///
-/// 404 for an unknown name; 502 if the station does not answer.
+/// 403 from another origin; 404 for an unknown name; 502 if the station
+/// does not answer.
 #[post("/api/dial")]
 #[public]
 pub async fn api_dial(
+    _from: OwnOrigin,
     State(state): State<AppState>,
     Json(req): Json<DialRequest>,
 ) -> AutumnResult<Json<DialResult>> {

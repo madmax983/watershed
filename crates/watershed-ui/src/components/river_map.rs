@@ -50,6 +50,9 @@ pub fn river_map(map: &MapView) -> Markup {
                     }
                 }
             }
+            @if let Some(standby) = &map.standby {
+                p id="standby" class=(standby.class()) { "Standby: " (standby.words()) }
+            }
             @if !map.members.is_empty() {
                 p class="ws-muted" { (map.members) }
             }

@@ -10,7 +10,7 @@ use maud::{Markup, html};
 
 use crate::components::{console_page, coverage_panel, gauge_card, river_map, station_document};
 use crate::views::{
-    CoverageRow, GaugeView, MapView, ReadingView, Safety, StationCoverage, StationView,
+    CoverageRow, GaugeView, MapView, ReadingView, Safety, StandbyView, StationCoverage, StationView,
 };
 
 fn slug(s: &str) -> StationSlug {
@@ -59,7 +59,7 @@ pub fn sample_station() -> StationView {
     }
 }
 
-/// The basin map with one dry station.
+/// The basin map with one dry station and the standby.
 #[must_use]
 pub fn sample_map() -> MapView {
     let mut map = MapView::of_river(&River::watershed(), StationState::Flowing);
@@ -72,6 +72,10 @@ pub fn sample_map() -> MapView {
     }
     map.total = 1234;
     map.members = "8 members on every station".into();
+    map.standby = Some(StandbyView {
+        members: Some(8),
+        serving: None,
+    });
     map
 }
 
@@ -166,6 +170,7 @@ pub fn register(c: Catalogue) -> Catalogue {
         .mock(Method::Post, "/console/stations/{slug}/kill", map_mock)
         .mock(Method::Post, "/console/stations/{slug}/freeze", map_mock)
         .mock(Method::Post, "/console/stations/{slug}/thaw", map_mock)
+        .mock(Method::Post, "/console/stations/{slug}/restart", map_mock)
         .mock(Method::Post, "/console/stranger", map_mock)
         .mock(Method::Post, "/console/rain", map_mock)
         .mock(Method::Get, "/console/coverage", coverage_mock)
