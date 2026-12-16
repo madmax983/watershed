@@ -1,12 +1,21 @@
 //! The calibration desk: offsets, tickets, sign-off and the calibration book.
 
 use basin::ids::StationSlug;
+use watershed_gauge_reader::access::{CallerId, HydrologistId};
 use watershed_gauge_reader::desk::{
-    DeskError, GaugeDesk, MAX_OPEN_TICKETS, OffsetCm, SignOffTicket, TicketStatus,
+    DeskError, GaugeDesk, MAX_OPEN_TICKETS_PER_CALLER, OffsetCm, SignOffTicket, TicketStatus,
 };
 
 fn slug(s: &str) -> StationSlug {
     StationSlug::new(s).expect("slug")
+}
+
+fn ada() -> CallerId {
+    CallerId::new("ada").expect("caller")
+}
+
+fn grace() -> HydrologistId {
+    HydrologistId::new("grace").expect("hydrologist")
 }
 
 fn ticket(byte: u8) -> SignOffTicket {
@@ -65,17 +74,18 @@ fn a_calibration_completes_only_after_the_sign_off() {
     let desk = GaugeDesk::new("http://localhost");
     let station = slug("upper-ford");
     let t = ticket(2);
-    desk.open(&t, &station);
+    desk.open(&t, &station, &ada());
     assert_eq!(desk.status(&t, &station), Some(TicketStatus::Open));
     let offset = OffsetCm::new(-7).expect("offset");
     assert_eq!(
         desk.complete(&t, &station, 120, offset),
         Err(DeskError::NotSignedOff)
     );
-    assert_eq!(desk.sign_off(&t), Ok(station.clone()));
+    assert_eq!(desk.sign_off(&t, &grace()), Ok(station.clone()));
     assert_eq!(desk.status(&t, &station), Some(TicketStatus::SignedOff));
     let done = desk.complete(&t, &station, 120, offset).expect("complete");
     assert_eq!(done.station, station);
+    assert_eq!(done.signed_off_by, grace());
     assert_eq!(done.observed_cm, 120);
     assert_eq!(done.offset_cm, -7);
     assert_eq!(done.corrected_cm, 113);
@@ -87,8 +97,8 @@ fn a_ticket_is_used_once() {
     let desk = GaugeDesk::new("http://localhost");
     let station = slug("upper-ford");
     let t = ticket(3);
-    desk.open(&t, &station);
-    desk.sign_off(&t).expect("sign off");
+    desk.open(&t, &station, &ada());
+    desk.sign_off(&t, &grace()).expect("sign off");
     let offset = OffsetCm::new(1).expect("offset");
     desk.complete(&t, &station, 10, offset).expect("first");
     assert_eq!(desk.status(&t, &station), None);
@@ -102,8 +112,8 @@ fn a_ticket_is_used_once() {
 fn a_ticket_belongs_to_one_station() {
     let desk = GaugeDesk::new("http://localhost");
     let t = ticket(4);
-    desk.open(&t, &slug("upper-ford"));
-    desk.sign_off(&t).expect("sign off");
+    desk.open(&t, &slug("upper-ford"), &ada());
+    desk.sign_off(&t, &grace()).expect("sign off");
     let other = slug("lower-weir");
     assert_eq!(desk.status(&t, &other), None);
     assert_eq!(
@@ -115,7 +125,10 @@ fn a_ticket_belongs_to_one_station() {
 #[test]
 fn an_unknown_ticket_cannot_be_signed_off() {
     let desk = GaugeDesk::new("http://localhost");
-    assert_eq!(desk.sign_off(&ticket(5)), Err(DeskError::UnknownTicket));
+    assert_eq!(
+        desk.sign_off(&ticket(5), &grace()),
+        Err(DeskError::UnknownTicket)
+    );
 }
 
 #[test]
@@ -123,7 +136,7 @@ fn a_dropped_ticket_is_gone() {
     let desk = GaugeDesk::new("http://localhost");
     let station = slug("upper-ford");
     let t = ticket(6);
-    desk.open(&t, &station);
+    desk.open(&t, &station, &ada());
     desk.drop_ticket(&t);
     assert_eq!(desk.status(&t, &station), None);
 }
@@ -133,8 +146,8 @@ fn a_negative_corrected_stage_is_kept() {
     let desk = GaugeDesk::new("http://localhost");
     let station = slug("dry-gully");
     let t = ticket(7);
-    desk.open(&t, &station);
-    desk.sign_off(&t).expect("sign off");
+    desk.open(&t, &station, &ada());
+    desk.sign_off(&t, &grace()).expect("sign off");
     let done = desk
         .complete(&t, &station, 3, OffsetCm::new(-500).expect("offset"))
         .expect("complete");
@@ -148,24 +161,30 @@ fn numbered(n: usize) -> SignOffTicket {
 }
 
 #[test]
-fn the_desk_keeps_at_most_max_open_tickets_and_drops_the_oldest() {
+fn the_desk_keeps_at_most_max_open_tickets_per_caller_and_drops_the_oldest_of_that_caller() {
     let desk = GaugeDesk::new("http://localhost");
     let station = slug("upper-ford");
-    for n in 0..MAX_OPEN_TICKETS {
-        desk.open(&numbered(n), &station);
+    let mallory = CallerId::new("mallory").expect("caller");
+    desk.open(&numbered(0), &station, &ada());
+    for n in 1..=MAX_OPEN_TICKETS_PER_CALLER {
+        desk.open(&numbered(n), &station, &mallory);
     }
-    assert_eq!(
-        desk.status(&numbered(0), &station),
-        Some(TicketStatus::Open)
-    );
-    desk.open(&numbered(MAX_OPEN_TICKETS), &station);
-    assert_eq!(desk.status(&numbered(0), &station), None, "the oldest goes");
     assert_eq!(
         desk.status(&numbered(1), &station),
         Some(TicketStatus::Open)
     );
+    // One more for Mallory closes her oldest ticket, not the ticket of Ada.
+    let last = MAX_OPEN_TICKETS_PER_CALLER + 1;
+    desk.open(&numbered(last), &station, &mallory);
+    assert_eq!(desk.status(&numbered(1), &station), None, "her oldest goes");
     assert_eq!(
-        desk.status(&numbered(MAX_OPEN_TICKETS), &station),
+        desk.status(&numbered(0), &station),
+        Some(TicketStatus::Open),
+        "the ticket of another caller stays"
+    );
+    assert_eq!(
+        desk.status(&numbered(last), &station),
         Some(TicketStatus::Open)
     );
+    assert_eq!(desk.open_tickets(), MAX_OPEN_TICKETS_PER_CALLER + 1);
 }

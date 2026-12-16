@@ -7,6 +7,7 @@ Each check runs a real command: a named `cargo test` target of
 from __future__ import annotations
 
 import json
+import secrets
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from .core import cargo_bin, cargo_test, check, clean_env, free_port, http, scra
 PKG = "watershed-gauge-reader"
 TEST = "gauge_reader"
 MODERN = "2026-07-28"
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 
 
 @check("act7", "desk_rules")
@@ -25,8 +27,24 @@ def desk_rules(ctx):
         "desk::a_calibration_completes_only_after_the_sign_off",
         "desk::a_ticket_is_used_once",
         "desk::a_ticket_belongs_to_one_station",
-        "desk::the_desk_keeps_at_most_max_open_tickets_and_drops_the_oldest",
+        "desk::the_desk_keeps_at_most_max_open_tickets_per_caller_and_drops_the_oldest_of_that_caller",
     ], "Act 7 desk")
+
+
+@check("act7", "who_may_call_and_sign_off")
+def who_may_call_and_sign_off(ctx):
+    """Supporting: a caller needs a token; a sign-off needs a desk key; a
+    call that cannot finish opens no ticket."""
+    return cargo_test(ctx, PKG, TEST).require([
+        "calibrate::the_sign_off_url_alone_does_not_sign_off",
+        "calibrate::the_sign_off_page_asks_for_a_desk_key",
+        "calibrate::an_unknown_caller_is_refused",
+        "calibrate::direct_calls_open_no_ticket_and_close_none",
+        "calibrate::one_caller_cannot_close_the_tickets_of_another",
+        "settings::a_bad_list_is_refused_and_the_error_shows_no_secret",
+        "settings::a_caller_token_that_is_also_a_desk_key_is_refused",
+        "settings::debug_does_not_show_a_secret",
+    ], "the sign-off gate (review: security#4, security#6)")
 
 
 @check("act7", "round_one_input_required")
@@ -82,13 +100,15 @@ def real_process_tests(ctx):
         "process::a_real_process_pauses_resumes_and_refuses_every_replay",
         "process::a_state_from_another_process_does_not_open",
         "process::a_direct_http_call_to_the_real_route_gets_428",
+        "process::the_agent_cannot_sign_off_with_the_url_it_holds",
+        "process::the_real_process_refuses_an_unknown_caller",
     ], "entry 8, I-8 against the real binary")
 
 
 class Reader:
     """One running gauge reader binary."""
 
-    def __init__(self, binary: Path, work: Path):
+    def __init__(self, binary: Path, work: Path, callers: str, hydrologists: str):
         self.port = free_port()
         self.addr = f"127.0.0.1:{self.port}"
         work.mkdir(parents=True, exist_ok=True)
@@ -97,6 +117,8 @@ class Reader:
             "AUTUMN_SERVER__PORT": str(self.port),
             "AUTUMN_SERVER__HOST": "127.0.0.1",
             "WATERSHED_GAUGE_PUBLIC_URL": f"http://{self.addr}",
+            "WATERSHED_GAUGE_CALLERS": callers,
+            "WATERSHED_GAUGE_HYDROLOGISTS": hydrologists,
         })
         self.proc = subprocess.Popen([str(binary)], env=env, cwd=work,
                                      stdout=self.log.open("w"), stderr=subprocess.STDOUT)
@@ -161,11 +183,19 @@ def drill_real_process(ctx):
     """R10 and I-8 from outside: the drill is the MCP client."""
     binary = cargo_bin(PKG, PKG)
     work = scratch()
-    a = Reader(binary, work / "a")
-    b = Reader(binary, work / "b")
+    ada_token, mallory_token, desk_key = (secrets.token_hex(16) for _ in range(3))
+    ada, mallory = f"Bearer {ada_token}", f"Bearer {mallory_token}"
+    callers = f"ada={ada_token},mallory={mallory_token}"
+    hydrologists = f"grace={desk_key}"
+    a = Reader(binary, work / "a", callers, hydrologists)
+    b = Reader(binary, work / "b", callers, hydrologists)
     steps = []
     try:
-        first = a.call("Bearer ada", "calibrate_gauge", _args(200))
+        unknown = a.call("Bearer ada", "calibrate_gauge", _args(200))
+        steps.append(f"caller 'Bearer ada' (a name, no token): isError={unknown.get('result', {}).get('isError')}")
+        if unknown.get("result", {}).get("isError") is not True:
+            return False, "\n".join(steps)
+        first = a.call(ada, "calibrate_gauge", _args(200))
         result = first.get("result", {})
         if result.get("resultType") != "input_required":
             return False, f"round 1 did not pause: {first}"
@@ -174,22 +204,27 @@ def drill_real_process(ctx):
         state = result["requestState"]
         url = result["inputRequests"]["sign_off"]["params"]["url"]
         path = url.removeprefix(f"http://{a.addr}")
-        status, _, _ = http("POST", a.addr, path)
-        steps.append(f"sign-off POST {path[:20]}...: {status}")
-        if status != 200:
+        for label, body in [("the URL alone", ""), ("the caller token as key", f"desk_key={ada_token}")]:
+            status, _, _ = http("POST", a.addr, path, body, headers={**FORM, "authorization": ada})
+            steps.append(f"agent sign-off with {label}: {status}")
+            if status != 401:
+                return False, "\n".join(steps)
+        status, _, page = http("POST", a.addr, path, f"desk_key={desk_key}", headers=FORM)
+        steps.append(f"hydrologist sign-off POST {path[:20]}...: {status}")
+        if status != 200 or b"grace" not in page:
             return False, "\n".join(steps)
         mid = len(state) // 2
         token = state[:mid] + ("B" if state[mid] == "A" else "A") + state[mid + 1:]
         refusals = {
-            "another caller": (a.call("Bearer mallory", "calibrate_gauge", _args(200), _answers(state)),
+            "another caller": (a.call(mallory, "calibrate_gauge", _args(200), _answers(state)),
                                "belongs to another call"),
-            "another tool": (a.call("Bearer ada", "read_gauge", {"station": "upper-ford"}, _answers(state)),
+            "another tool": (a.call(ada, "read_gauge", {"station": "upper-ford"}, _answers(state)),
                              "belongs to another call"),
-            "other arguments": (a.call("Bearer ada", "calibrate_gauge", _args(201), _answers(state)),
+            "other arguments": (a.call(ada, "calibrate_gauge", _args(201), _answers(state)),
                                 "belongs to another call"),
-            "a tampered seal": (a.call("Bearer ada", "calibrate_gauge", _args(200), _answers(token)),
+            "a tampered seal": (a.call(ada, "calibrate_gauge", _args(200), _answers(token)),
                                 "the seal does not open"),
-            "another process": (b.call("Bearer ada", "calibrate_gauge", _args(200), _answers(state)),
+            "another process": (b.call(ada, "calibrate_gauge", _args(200), _answers(state)),
                                 "the seal does not open"),
         }
         for label, (out, why) in refusals.items():
@@ -197,16 +232,21 @@ def drill_real_process(ctx):
             steps.append(f"replay with {label}: {'refused -32602' if ok else out}")
             if not ok:
                 return False, "\n".join(steps)
-        done = a.call("Bearer ada", "calibrate_gauge", _args(200), _answers(state))
+        done = a.call(ada, "calibrate_gauge", _args(200), _answers(state))
         text = done.get("result", {}).get("content", [{}])[0].get("text", "{}")
         calibration = json.loads(text)
         steps.append(f"retry: {done.get('result', {}).get('resultType')} {calibration}")
-        if calibration.get("corrected_cm") != 191:
+        if calibration.get("corrected_cm") != 191 or calibration.get("signed_off_by") != "grace":
             return False, "\n".join(steps)
         status, _, body = http("POST", a.addr, "/api/stations/upper-ford/calibrate",
                                json.dumps({"observed_cm": 200}))
-        steps.append(f"direct HTTP: {status} {body[:60]!r}")
-        if status != 428 or b"requestState" in body:
+        steps.append(f"direct HTTP with no token: {status}")
+        if status != 401:
+            return False, "\n".join(steps)
+        status, _, body = http("POST", a.addr, "/api/stations/upper-ford/calibrate",
+                               json.dumps({"observed_cm": 200}), headers={"authorization": ada})
+        steps.append(f"direct HTTP with a token: {status} {body[:60]!r}")
+        if status != 428 or b"requestState" in body or b"/sign-off/" in body:
             return False, "\n".join(steps)
         steps.append("expiry: covered by calibrate.rs with a TickingClock; AppBuilder has no clock hook")
         return True, "entry 8, R10, I-8\n" + "\n".join(steps)

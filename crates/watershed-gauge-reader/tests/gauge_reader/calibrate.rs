@@ -7,9 +7,10 @@ use std::time::Duration;
 use autumn_web::test::{TestApp, TestClient, TestResponse};
 use autumn_web::time::{TickingClock, Timestamp};
 use serde_json::{Value, json};
-use watershed_gauge_reader::desk::{GaugeDesk, SignOffTicket};
+use watershed_gauge_reader::desk::{MAX_OPEN_TICKETS_PER_CALLER, SignOffTicket};
+use watershed_gauge_reader::settings::Settings;
 
-use crate::common::tamper;
+use crate::common::{ADA, ADA_TOKEN, CALLERS, HYDROLOGISTS, MALLORY, grace_form, tamper};
 
 const MODERN: &str = "2026-07-28";
 const PUBLIC_URL: &str = "http://gauge.test";
@@ -26,9 +27,16 @@ fn reader() -> Reader {
         .routes(watershed_gauge_reader::routes())
         .mount_mcp(watershed_gauge_reader::MCP_PATH)
         .with_clock(clock.clone())
-        .state_initializer(|state| state.insert_extension(GaugeDesk::new(PUBLIC_URL)))
+        .state_initializer(watershed_gauge_reader::install(&settings()))
         .build();
     Reader { client, clock }
+}
+
+fn settings() -> Settings {
+    Settings::new(PUBLIC_URL)
+        .and_then(|s| s.with_callers(CALLERS))
+        .and_then(|s| s.with_hydrologists(HYDROLOGISTS))
+        .expect("settings")
 }
 
 /// Both elicitation modes, as a full MCP client declares them.
@@ -78,7 +86,7 @@ async fn call(
 async fn first_round(r: &Reader) -> Value {
     call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         json!({}),
@@ -101,9 +109,11 @@ fn ticket_of(round: &Value) -> SignOffTicket {
     SignOffTicket::parse(tail).expect("ticket")
 }
 
+/// Grace signs off with her desk key.
 async fn sign_off(r: &Reader, ticket: &SignOffTicket) {
     r.client
         .post(&format!("/sign-off/{}", ticket.as_str()))
+        .form(&grace_form())
         .send()
         .await
         .assert_status(200);
@@ -181,7 +191,7 @@ async fn a_form_only_client_gets_a_tool_error_with_the_sign_off_link() {
     let r = reader();
     let out = call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         json!({}),
@@ -191,8 +201,17 @@ async fn a_form_only_client_gets_a_tool_error_with_the_sign_off_link() {
     let result = &out["result"];
     assert_eq!(result["isError"], true, "{out}");
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
-    assert!(text.contains(&format!("{PUBLIC_URL}/sign-off/")), "{text}");
+    assert!(text.contains(&format!("{PUBLIC_URL}/sign-off")), "{text}");
+    assert!(
+        !text.contains(&format!("{PUBLIC_URL}/sign-off/")),
+        "a call that cannot finish gets no ticket: {text}"
+    );
     assert!(result.get("requestState").is_none(), "{out}");
+    r.client
+        .get("/sign-off")
+        .send()
+        .await
+        .assert_body_contains("URL elicitation");
 }
 
 #[tokio::test]
@@ -201,6 +220,7 @@ async fn a_direct_http_call_gets_428_and_no_state() {
     let resp = r
         .client
         .post("/api/stations/upper-ford/calibrate")
+        .header("authorization", ADA)
         .json(&json!({ "observed_cm": 120 }))
         .send()
         .await;
@@ -209,6 +229,10 @@ async fn a_direct_http_call_gets_428_and_no_state() {
     assert_eq!(out["error"], "input_required", "{out}");
     assert_eq!(out["inputRequests"]["offset"]["params"]["mode"], "form");
     assert!(out.get("requestState").is_none(), "{out}");
+    let url = out["inputRequests"]["sign_off"]["params"]["url"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(url, format!("{PUBLIC_URL}/sign-off"), "no ticket: {out}");
 }
 
 #[tokio::test]
@@ -216,7 +240,7 @@ async fn a_bad_station_slug_is_a_tool_error() {
     let r = reader();
     let out = call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("Upper Ford", 120),
         json!({}),
@@ -235,7 +259,7 @@ async fn the_retry_completes_after_the_sign_off() {
     sign_off(&r, &ticket_of(&first)).await;
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         state_of(&first),
@@ -244,13 +268,17 @@ async fn the_retry_completes_after_the_sign_off() {
     .await;
     let calibration = completed(&out);
     assert_eq!(calibration["station"], "upper-ford");
+    assert_eq!(
+        calibration["signed_off_by"], "grace",
+        "the desk records who"
+    );
     assert_eq!(calibration["observed_cm"], 120);
     assert_eq!(calibration["offset_cm"], -7);
     assert_eq!(calibration["corrected_cm"], 113);
 
     let read = call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "read_gauge",
         json!({ "station": "upper-ford" }),
         json!({}),
@@ -268,7 +296,7 @@ async fn the_offset_range_ends_at_500() {
     let args = calibrate_args("upper-ford", 120);
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         args.clone(),
         state_of(&first),
@@ -284,15 +312,7 @@ async fn the_offset_range_ends_at_500() {
         out["result"]["inputRequests"].get("sign_off").is_none(),
         "the sign-off is done; ask only for the offset: {out}"
     );
-    let out = retry(
-        &r,
-        "Bearer ada",
-        "calibrate_gauge",
-        args,
-        state_of(&out),
-        500,
-    )
-    .await;
+    let out = retry(&r, ADA, "calibrate_gauge", args, state_of(&out), 500).await;
     assert_eq!(completed(&out)["corrected_cm"], 620);
 }
 
@@ -303,7 +323,7 @@ async fn a_retry_before_the_sign_off_asks_again_for_the_sign_off_only() {
     let args = calibrate_args("upper-ford", 120);
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         args.clone(),
         state_of(&first),
@@ -318,7 +338,7 @@ async fn a_retry_before_the_sign_off_asks_again_for_the_sign_off_only() {
     // The offset is in the sealed state now; the client answers only the URL.
     let done = call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         args,
         json!({
@@ -338,7 +358,7 @@ async fn a_declined_offset_cancels_the_calibration() {
     let ticket = ticket_of(&first);
     let out = call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         json!({
@@ -351,6 +371,7 @@ async fn a_declined_offset_cancels_the_calibration() {
     assert_eq!(out["result"]["isError"], true, "{out}");
     r.client
         .post(&format!("/sign-off/{}", ticket.as_str()))
+        .form(&grace_form())
         .send()
         .await
         .assert_status(404);
@@ -364,7 +385,7 @@ async fn answers_without_a_sealed_state_start_round_one_again() {
     let r = reader();
     let out = call(
         &r.client,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         json!({ "inputResponses": answers(3) }),
@@ -384,7 +405,7 @@ async fn a_completed_state_cannot_complete_again() {
     let args = calibrate_args("upper-ford", 120);
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         args.clone(),
         state_of(&first),
@@ -392,15 +413,7 @@ async fn a_completed_state_cannot_complete_again() {
     )
     .await;
     let _ = completed(&out);
-    let again = retry(
-        &r,
-        "Bearer ada",
-        "calibrate_gauge",
-        args,
-        state_of(&first),
-        2,
-    )
-    .await;
+    let again = retry(&r, ADA, "calibrate_gauge", args, state_of(&first), 2).await;
     assert_eq!(again["result"]["resultType"], "input_required", "{again}");
     assert_ne!(ticket_of(&again), ticket_of(&first), "a new ticket");
 }
@@ -414,7 +427,7 @@ async fn a_replay_by_another_caller_is_refused() {
     sign_off(&r, &ticket_of(&first)).await;
     let out = retry(
         &r,
-        "Bearer mallory",
+        MALLORY,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         state_of(&first),
@@ -431,7 +444,7 @@ async fn a_replay_into_another_tool_is_refused() {
     sign_off(&r, &ticket_of(&first)).await;
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "read_gauge",
         json!({ "station": "upper-ford" }),
         state_of(&first),
@@ -450,15 +463,7 @@ async fn a_replay_with_other_arguments_is_refused() {
         calibrate_args("upper-ford", 121),
         calibrate_args("lower-weir", 120),
     ] {
-        let out = retry(
-            &r,
-            "Bearer ada",
-            "calibrate_gauge",
-            args,
-            state_of(&first),
-            -7,
-        )
-        .await;
+        let out = retry(&r, ADA, "calibrate_gauge", args, state_of(&first), -7).await;
         assert_refused(&out, "belongs to another call");
     }
 }
@@ -469,15 +474,7 @@ async fn the_same_arguments_in_another_key_order_are_the_same_call() {
     let first = first_round(&r).await;
     sign_off(&r, &ticket_of(&first)).await;
     let reordered = json!({ "body": { "observed_cm": 120 }, "station": "upper-ford" });
-    let out = retry(
-        &r,
-        "Bearer ada",
-        "calibrate_gauge",
-        reordered,
-        state_of(&first),
-        -7,
-    )
-    .await;
+    let out = retry(&r, ADA, "calibrate_gauge", reordered, state_of(&first), -7).await;
     assert_eq!(completed(&out)["corrected_cm"], 113);
 }
 
@@ -490,7 +487,7 @@ async fn a_replay_after_the_expiry_is_refused() {
     r.clock.advance(Duration::from_secs(ttl + 1));
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         state_of(&first),
@@ -509,7 +506,7 @@ async fn a_replay_at_the_last_second_of_the_ttl_completes() {
     r.clock.advance(Duration::from_secs(ttl));
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         state_of(&first),
@@ -529,7 +526,7 @@ async fn a_tampered_state_is_refused() {
     for observed in [1, 12, 123, 1234, 12_345, 123_456, 1_234_567, 12_345_678] {
         let first = call(
             &r.client,
-            "Bearer ada",
+            ADA,
             "calibrate_gauge",
             calibrate_args("upper-ford", observed),
             json!({}),
@@ -539,7 +536,7 @@ async fn a_tampered_state_is_refused() {
         let token = tamper(state_of(&first).as_str().expect("token"));
         let out = retry(
             &r,
-            "Bearer ada",
+            ADA,
             "calibrate_gauge",
             calibrate_args("upper-ford", observed),
             json!(token),
@@ -555,7 +552,7 @@ async fn a_state_that_is_not_a_seal_is_refused() {
     let r = reader();
     let out = retry(
         &r,
-        "Bearer ada",
+        ADA,
         "calibrate_gauge",
         calibrate_args("upper-ford", 120),
         json!("not-a-seal"),
@@ -590,6 +587,152 @@ async fn an_unknown_or_malformed_ticket_has_no_sign_off_page() {
         "/sign-off/xyz".to_owned(),
     ] {
         r.client.get(&path).send().await.assert_status(404);
-        r.client.post(&path).send().await.assert_status(404);
+        r.client
+            .post(&path)
+            .form(&grace_form())
+            .send()
+            .await
+            .assert_status(404);
     }
+}
+
+// ── who may call and who may sign off ───────────────────────────────────
+
+/// security#4: the MCP client holds the sign-off URL. The URL alone, a
+/// caller token or a cross-site form post does not sign off. Only a desk
+/// key does.
+#[tokio::test]
+async fn the_sign_off_url_alone_does_not_sign_off() {
+    let r = reader();
+    let first = first_round(&r).await;
+    let path = format!("/sign-off/{}", ticket_of(&first).as_str());
+    r.client
+        .post(&path)
+        .form("")
+        .send()
+        .await
+        .assert_status(401);
+    r.client
+        .post(&path)
+        .header("authorization", ADA)
+        .form("")
+        .send()
+        .await
+        .assert_status(401);
+    r.client
+        .post(&path)
+        .form(&format!("desk_key={ADA_TOKEN}"))
+        .send()
+        .await
+        .assert_status(401);
+    r.client
+        .post(&path)
+        .header("origin", "https://evil.example")
+        .form("desk_key=guess-guess-guess-guess")
+        .send()
+        .await
+        .assert_status(401);
+    let no_body = r.client.post(&path).send().await;
+    assert!(no_body.status.is_client_error(), "{:?}", no_body.status);
+    // Still no sign-off: the retry asks for it again.
+    let out = retry(
+        &r,
+        ADA,
+        "calibrate_gauge",
+        calibrate_args("upper-ford", 120),
+        state_of(&first),
+        5,
+    )
+    .await;
+    assert_eq!(out["result"]["resultType"], "input_required", "{out}");
+    assert!(
+        out["result"]["inputRequests"].get("sign_off").is_some(),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn the_sign_off_page_asks_for_a_desk_key() {
+    let r = reader();
+    let first = first_round(&r).await;
+    let page = r
+        .client
+        .get(&format!("/sign-off/{}", ticket_of(&first).as_str()))
+        .send()
+        .await;
+    page.assert_status(200);
+    page.assert_body_contains(r#"type="password""#);
+    page.assert_body_contains(r#"name="desk_key""#);
+}
+
+/// security#4: a self-chosen `Authorization` value is not a credential.
+#[tokio::test]
+async fn an_unknown_caller_is_refused() {
+    let r = reader();
+    for caller in ["Bearer ada", "Bearer nobody", "", "Basic YWRhOmFkYQ=="] {
+        for (tool, args) in [
+            ("calibrate_gauge", calibrate_args("upper-ford", 120)),
+            ("read_gauge", json!({ "station": "upper-ford" })),
+        ] {
+            let out = call(&r.client, caller, tool, args, json!({}), &both_modes()).await;
+            assert_eq!(out["result"]["isError"], true, "{caller:?} {tool}: {out}");
+            assert!(out["result"].get("requestState").is_none(), "{out}");
+        }
+    }
+    let direct = r
+        .client
+        .post("/api/stations/upper-ford/calibrate")
+        .json(&json!({ "observed_cm": 1 }))
+        .send()
+        .await;
+    assert_eq!(direct.status.as_u16(), 401);
+}
+
+/// security#6: a direct HTTP call cannot finish, so it opens no ticket.
+/// A flood of them does not close an open ticket.
+#[tokio::test]
+async fn direct_calls_open_no_ticket_and_close_none() {
+    let r = reader();
+    let first = first_round(&r).await;
+    for _ in 0..1025 {
+        let resp = r
+            .client
+            .post("/api/stations/upper-ford/calibrate")
+            .header("authorization", ADA)
+            .json(&json!({ "observed_cm": 1 }))
+            .send()
+            .await;
+        assert_eq!(resp.status.as_u16(), 428);
+    }
+    sign_off(&r, &ticket_of(&first)).await;
+}
+
+/// security#6: one caller cannot close the open tickets of another.
+#[tokio::test]
+async fn one_caller_cannot_close_the_tickets_of_another() {
+    let r = reader();
+    let first = first_round(&r).await;
+    for _ in 0..=MAX_OPEN_TICKETS_PER_CALLER {
+        let out = call(
+            &r.client,
+            MALLORY,
+            "calibrate_gauge",
+            calibrate_args("upper-ford", 1),
+            json!({}),
+            &both_modes(),
+        )
+        .await;
+        assert_eq!(out["result"]["resultType"], "input_required", "{out}");
+    }
+    sign_off(&r, &ticket_of(&first)).await;
+    let out = retry(
+        &r,
+        ADA,
+        "calibrate_gauge",
+        calibrate_args("upper-ford", 120),
+        state_of(&first),
+        1,
+    )
+    .await;
+    assert_eq!(completed(&out)["signed_off_by"], "grace");
 }

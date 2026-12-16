@@ -10,6 +10,26 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// The caller token of Ada, an MCP caller.
+pub const ADA_TOKEN: &str = "ada-caller-token-0001";
+/// The caller token of Mallory, another MCP caller.
+pub const MALLORY_TOKEN: &str = "mallory-caller-token-0002";
+/// The desk key of Grace, a hydrologist.
+pub const GRACE_KEY: &str = "grace-desk-key-0003";
+/// The `Authorization` value of Ada.
+pub const ADA: &str = "Bearer ada-caller-token-0001";
+/// The `Authorization` value of Mallory.
+pub const MALLORY: &str = "Bearer mallory-caller-token-0002";
+/// The caller list, as `WATERSHED_GAUGE_CALLERS` holds it.
+pub const CALLERS: &str = "ada=ada-caller-token-0001,mallory=mallory-caller-token-0002";
+/// The hydrologist list, as `WATERSHED_GAUGE_HYDROLOGISTS` holds it.
+pub const HYDROLOGISTS: &str = "grace=grace-desk-key-0003";
+
+/// The sign-off form body with the desk key of Grace.
+pub fn grace_form() -> String {
+    format!("desk_key={GRACE_KEY}")
+}
+
 /// A running gauge reader process. Dropping it stops the process.
 pub struct GaugeReader {
     child: Child,
@@ -63,6 +83,8 @@ impl GaugeReader {
                 "WATERSHED_GAUGE_PUBLIC_URL",
                 format!("http://127.0.0.1:{port}"),
             )
+            .env("WATERSHED_GAUGE_CALLERS", CALLERS)
+            .env("WATERSHED_GAUGE_HYDROLOGISTS", HYDROLOGISTS)
             .stdin(Stdio::null())
             .stdout(log.try_clone().expect("log"))
             .stderr(log)
@@ -100,12 +122,18 @@ impl GaugeReader {
         };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
         let body = body.unwrap_or("");
+        let has_type = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n",
+             Content-Length: {}\r\n",
             self.addr,
             body.len()
         );
+        if !has_type {
+            req.push_str("Content-Type: application/json\r\n");
+        }
         for (name, value) in headers {
             let _ = write!(req, "{name}: {value}\r\n");
         }

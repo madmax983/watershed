@@ -5,7 +5,7 @@ use watershed_gauge_reader::settings::Settings;
 #[autumn_web::main]
 async fn main() {
     match Settings::from_env() {
-        Ok(settings) => Box::pin(watershed_gauge_reader::app(settings).run()).await,
+        Ok(settings) => Box::pin(watershed_gauge_reader::app(&settings).run()).await,
         Err(err) => {
             eprintln!("watershed-gauge-reader: {err}");
             std::process::exit(2);
