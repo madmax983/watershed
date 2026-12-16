@@ -19,6 +19,12 @@ use watershed_station::api::{
 pub const DRY_AFTER: Duration = Duration::from_secs(3);
 /// How long the confluence waits for one station call.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// A restoring station that does not answer for this long is dry.
+///
+/// A restarted process keeps its endpoint id and port. The confluence's
+/// iroh client keeps the connection to the dead process until the QUIC
+/// idle timeout (30 s) ends, so a healthy restart is silent for that long.
+pub const BOOT_DEADLINE: Duration = Duration::from_secs(90);
 
 wire_client! {
     name = StationClient,
@@ -122,6 +128,16 @@ pub struct StationStatus {
     pub gauge: Option<Gauge>,
     /// The last cluster view read.
     pub membership: Option<Membership>,
+    /// When the state last changed, in Unix milliseconds.
+    #[serde(skip)]
+    changed_ms: u64,
+    /// Polls with no answer since the last answer or state change.
+    #[serde(skip)]
+    misses: u32,
+    /// The count of state changes. A poll result that was read before a
+    /// change is out of date.
+    #[serde(skip)]
+    generation: u64,
 }
 
 impl StationStatus {
@@ -134,7 +150,17 @@ impl StationStatus {
             last_ok_ms: None,
             gauge: None,
             membership: None,
+            changed_ms: 0,
+            misses: 0,
+            generation: 0,
         }
+    }
+
+    /// The count of state changes. Read it before a poll, and give it to
+    /// [`Self::observe_store`] with the result.
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Apply an event. An event that the state does not allow changes
@@ -149,36 +175,55 @@ impl StationStatus {
                     }
                     StationState::Starting | StationState::Flowing => None,
                 };
+                self.changed_ms = now_ms;
+                self.misses = 0;
+                self.generation = self.generation.wrapping_add(1);
                 true
             }
             Err(_) => false,
         }
     }
 
-    /// Record one poll. A station that answers flows; one that is silent
-    /// for [`DRY_AFTER`] goes dry. A frozen station stays frozen.
+    /// Record one poll of the level.
+    ///
+    /// A station that answers the first time flows. A flowing station that
+    /// is silent for [`DRY_AFTER`] goes dry; a restoring one, for
+    /// [`BOOT_DEADLINE`]. Silence counts from the last answer or the last
+    /// state change. One miss is not enough: the poll that was in flight
+    /// at a change can time out after it. A frozen station stays frozen.
     pub fn observe(&mut self, answer: Option<(Gauge, Option<Membership>)>, now_ms: u64) {
         let Some((gauge, membership)) = answer else {
-            let silent_ms = now_ms.saturating_sub(self.last_ok_ms.unwrap_or(now_ms));
-            let dry_ms = u64::try_from(DRY_AFTER.as_millis()).unwrap_or(u64::MAX);
-            if self.state == StationState::Flowing && silent_ms >= dry_ms {
+            self.misses = self.misses.saturating_add(1);
+            let limit = match self.state {
+                StationState::Flowing => DRY_AFTER,
+                StationState::Restoring => BOOT_DEADLINE,
+                StationState::Starting | StationState::Frozen | StationState::Dry => return,
+            };
+            let heard = self.last_ok_ms.unwrap_or(0).max(self.changed_ms);
+            let silent_ms = now_ms.saturating_sub(heard);
+            let limit_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+            if self.misses >= 2 && silent_ms >= limit_ms {
                 self.apply(StationEvent::Killed, now_ms);
             }
             return;
         };
+        self.misses = 0;
         self.last_ok_ms = Some(now_ms);
         self.gauge = Some(gauge);
         if membership.is_some() {
             self.membership = membership;
         }
-        match self.state {
-            StationState::Starting => {
-                self.apply(StationEvent::Ready, now_ms);
-            }
-            StationState::Restoring => {
-                self.apply(StationEvent::Restored, now_ms);
-            }
-            StationState::Flowing | StationState::Frozen | StationState::Dry => {}
+        if self.state == StationState::Starting {
+            self.apply(StationEvent::Ready, now_ms);
+        }
+    }
+
+    /// Record one coverage answer, read at `generation`. A restoring
+    /// station is restored when its reading store is open. An answer read
+    /// before the last state change is ignored.
+    pub fn observe_store(&mut self, generation: u64, ready: bool, now_ms: u64) {
+        if generation == self.generation && ready && self.state == StationState::Restoring {
+            self.apply(StationEvent::Restored, now_ms);
         }
     }
 }

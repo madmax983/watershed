@@ -7,11 +7,13 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use common::Basin;
 use serde_json::Value;
+use watershed_confluence::gauges::{DRY_AFTER, now_ms};
 
 const STATIONS: [&str; 6] = ["alder", "birch", "cedar", "dunlin", "elm", "fen"];
 const DEADLINE: Duration = Duration::from_mins(1);
@@ -38,6 +40,32 @@ fn totals(report: &Value) -> BTreeMap<String, u64> {
         out.insert("standby".to_owned(), t);
     }
     out
+}
+
+/// I-2: no member's total goes down. Compare each total with the last one
+/// seen, then remember it.
+fn never_down(seen: &RefCell<BTreeMap<String, u64>>, now: &BTreeMap<String, u64>) {
+    let mut seen = seen.borrow_mut();
+    for (member, total) in now {
+        let before = seen.get(member).copied().unwrap_or(0);
+        assert!(
+            *total >= before,
+            "{member} total went down: {before} -> {total}"
+        );
+        seen.insert(member.clone(), *total);
+    }
+}
+
+fn one_total(t: &BTreeMap<String, u64>) -> bool {
+    let distinct: BTreeSet<_> = t.values().collect();
+    t.len() == 8 && distinct.len() == 1 && t.values().all(|v| *v > 0)
+}
+
+/// Milliseconds since the confluence last heard from `slug`.
+fn silent_ms(report: &Value, slug: &str) -> u64 {
+    report["stations"][slug]["last_ok_ms"]
+        .as_u64()
+        .map_or(0, |at| now_ms().saturating_sub(at))
 }
 
 fn all_flowing(b: &Basin) -> bool {
@@ -68,23 +96,15 @@ fn act_two_the_basin() {
 
     // R3 and I-2: increments on any station give the same total everywhere,
     // and no member's total ever goes down.
-    let mut seen: BTreeMap<String, u64> = BTreeMap::new();
+    let seen = RefCell::new(BTreeMap::new());
     for _ in 0..3 {
         assert_eq!(basin.post("/console/rain", None).0, 200);
     }
     basin.wait_for("one total on every member", DEADLINE, |b| {
         let t = totals(&b.report());
-        for (member, total) in &t {
-            let before = seen.get(member).copied().unwrap_or(0);
-            assert!(
-                *total >= before,
-                "{member} total went down: {before} -> {total}"
-            );
-        }
-        let distinct: std::collections::BTreeSet<_> = t.values().collect();
-        t.len() == 8 && distinct.len() == 1 && t.values().all(|v| *v > 0)
+        never_down(&seen, &t);
+        one_total(&t)
     });
-    seen = totals(&basin.report());
 
     // R2 and I-1: a stranger with the cluster secret but no listing is
     // refused by every member, and the refusals are counted.
@@ -135,12 +155,40 @@ fn act_two_the_basin() {
         head > 0 && r["stations"]["fen"]["gauge"]["discharge_lps"].as_u64() == Some(head)
     });
 
-    // Freeze and thaw: the console says frozen, then flowing.
+    // I-2 across a partition. elm is frozen while it rains, for longer
+    // than the dry limit. After the thaw, every total is one again, no
+    // total went down, and elm never reads dry.
+    let dry_ms = u64::try_from(DRY_AFTER.as_millis()).expect("ms");
+    let before = totals(&basin.report())["confluence"];
     assert_eq!(basin.post("/console/stations/elm/freeze", None).0, 200);
     assert_eq!(state(&basin.report(), "elm"), "frozen");
+    assert_eq!(basin.post("/console/rain", None).0, 200);
+    basin.wait_for("the rain on every member but frozen elm", DEADLINE, |b| {
+        let r = b.report();
+        let t = totals(&r);
+        never_down(&seen, &t);
+        let others: BTreeSet<u64> = t
+            .iter()
+            .filter(|(m, _)| m.as_str() != "elm")
+            .map(|(_, v)| *v)
+            .collect();
+        assert_eq!(state(&r, "elm"), "frozen");
+        others.len() == 1 && others.iter().all(|v| *v > before) && silent_ms(&r, "elm") > dry_ms
+    });
+    let thawed_at = now_ms();
     assert_eq!(basin.post("/console/stations/elm/thaw", None).0, 200);
-    basin.wait_for("elm to flow again", DEADLINE, |b| {
-        state(&b.report(), "elm") == "flowing"
+    // A poll that was in flight at the thaw ends within two call timeouts.
+    basin.wait_for("elm to catch up after the thaw", DEADLINE, |b| {
+        let r = b.report();
+        assert_ne!(
+            state(&r, "elm"),
+            "dry",
+            "a thawed elm that answers reads dry"
+        );
+        let t = totals(&r);
+        never_down(&seen, &t);
+        let heard = r["stations"]["elm"]["last_ok_ms"].as_u64().unwrap_or(0);
+        one_total(&t) && heard > thawed_at + 2 * dry_ms && state(&r, "elm") == "flowing"
     });
 
     // Kill: the reach goes dry and says since when; peers drop it.
@@ -154,10 +202,7 @@ fn act_two_the_basin() {
         b.report()["members"].as_array().map_or(0, Vec::len) == 7
     });
     // The total does not go down when a member dies.
-    let after = totals(&basin.report());
-    for (member, total) in &after {
-        assert!(*total >= seen.get(member).copied().unwrap_or(0), "{member}");
-    }
+    never_down(&seen, &totals(&basin.report()));
 
     // Restart: the reach restores and flows; the cluster is whole again.
     assert_eq!(basin.post("/console/stations/dunlin/restart", None).0, 200);

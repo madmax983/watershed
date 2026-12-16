@@ -44,9 +44,17 @@ pub enum SupervisorError {
     /// The name is not a station.
     #[error("{0} is not a station")]
     NotAStation(String),
-    /// The station still runs: a takeover would make two owners.
-    #[error("{0} still runs; kill it before a takeover")]
-    StillRunning(String),
+    /// Other stations send their flow to this station's own endpoint.
+    #[error(
+        "only a headwater can be taken over: {} send flow to {station}'s own endpoint",
+        upstream.join(" and ")
+    )]
+    NotAHeadwater {
+        /// The station.
+        station: String,
+        /// The stations upstream of it.
+        upstream: Vec<String>,
+    },
     /// The standby serves another station already.
     #[error("the standby serves {0} already")]
     StandbyBusy(String),
@@ -71,6 +79,9 @@ pub struct Supervisor {
     children: Mutex<BTreeMap<String, Child>>,
     /// Stations a standby took over: station slug to process name.
     serving: std::sync::Mutex<BTreeMap<String, String>>,
+    /// Held for the whole of a start, a takeover or a giveback. Each one
+    /// checks `serving`, then acts; no other one may act in between.
+    ops: Mutex<()>,
 }
 
 impl Supervisor {
@@ -82,6 +93,7 @@ impl Supervisor {
             station_bin,
             children: Mutex::new(BTreeMap::new()),
             serving: std::sync::Mutex::new(BTreeMap::new()),
+            ops: Mutex::new(()),
         }
     }
 
@@ -110,12 +122,20 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Start one process. A process that runs already is left alone.
+    /// Start one process. A process that runs already is left alone. A
+    /// start waits for a takeover or a giveback that runs.
     ///
     /// # Errors
     ///
-    /// Returns a [`SupervisorError`] for an unknown name or a failed spawn.
+    /// Returns a [`SupervisorError`] for an unknown name, a station that
+    /// the standby serves, or a failed spawn.
     pub async fn start(&self, name: &str) -> Result<(), SupervisorError> {
+        let _op = self.ops.lock().await;
+        self.start_locked(name).await
+    }
+
+    /// [`Self::start`], for a caller that holds `ops`.
+    async fn start_locked(&self, name: &str) -> Result<(), SupervisorError> {
         let member = self
             .plan
             .member(name)
@@ -291,24 +311,35 @@ impl Supervisor {
         }
     }
 
-    /// The standby takes over the dead station `slug`.
+    /// Kill station `slug` and let the standby take it over.
     ///
-    /// The waiting standby stops. It starts again as the station, on an
-    /// empty volume: both fleets restore from the replica on the first
-    /// open, once the station's slot lease lapses and the standby claims
-    /// the slots under a new epoch.
+    /// All checks run before the kill, so a refused takeover kills
+    /// nothing. The waiting standby stops. It starts again as the station,
+    /// on an empty volume: both fleets restore from the replica on the
+    /// first open, once the station's slot lease lapses and the standby
+    /// claims the slots under a new epoch.
+    ///
+    /// Only a headwater can be taken over. Each upstream station sends its
+    /// flow to the endpoint that it got at boot, so a successor of a mid
+    /// station would get no inflow.
     ///
     /// # Errors
     ///
     /// Returns a [`SupervisorError`] for a name that is not a station, a
-    /// station that still runs, or a standby that serves another station.
+    /// station that is not a headwater, or a standby that serves another
+    /// station.
     pub async fn takeover(&self, slug: &str) -> Result<(), SupervisorError> {
+        let _op = self.ops.lock().await;
         let vars = self
             .plan
             .successor_env(slug)
             .ok_or_else(|| SupervisorError::NotAStation(slug.to_owned()))?;
-        if self.is_running(slug).await {
-            return Err(SupervisorError::StillRunning(slug.to_owned()));
+        let upstream = self.plan.upstream_of(slug);
+        if !upstream.is_empty() {
+            return Err(SupervisorError::NotAHeadwater {
+                station: slug.to_owned(),
+                upstream,
+            });
         }
         let busy = self
             .serving
@@ -319,6 +350,9 @@ impl Supervisor {
             .cloned();
         if let Some(other) = busy {
             return Err(SupervisorError::StandbyBusy(other));
+        }
+        if self.is_running(slug).await {
+            self.kill(slug).await?;
         }
         if self.is_running(STANDBY).await {
             self.kill(STANDBY).await?;
@@ -344,6 +378,7 @@ impl Supervisor {
     /// Returns [`SupervisorError::NotTakenOver`] when the standby does not
     /// serve the station, or the error of a stop or a start.
     pub async fn giveback(&self, slug: &str) -> Result<(), SupervisorError> {
+        let _op = self.ops.lock().await;
         if self.successor_of(slug).is_none() {
             return Err(SupervisorError::NotTakenOver(slug.to_owned()));
         }
@@ -356,8 +391,8 @@ impl Supervisor {
             .remove(slug);
         self.wipe(slug)?;
         self.wipe(STANDBY)?;
-        self.start(slug).await?;
-        self.start(STANDBY).await?;
+        self.start_locked(slug).await?;
+        self.start_locked(STANDBY).await?;
         tracing::info!(station = slug, "supervisor: the station is back");
         Ok(())
     }

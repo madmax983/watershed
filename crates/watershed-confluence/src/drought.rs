@@ -278,16 +278,22 @@ fn serving_member<'p>(
 }
 
 /// Read every station's coverage once, through the process that serves it.
+///
+/// A restoring station is restored when its store is open. The poll reads
+/// each station's generation first, so an answer from a process that
+/// stopped serving during the poll restores nothing.
 pub async fn poll_coverage(state: &AppState) {
     let (Ok(console), Ok(drought)) = (console(state), drought(state)) else {
         return;
     };
     let plan = console.supervisor.plan().clone();
+    let statuses = console.gauges.snapshot();
     let mut tasks = tokio::task::JoinSet::new();
     for station in plan.stations() {
         let Ok(slug) = StationSlug::new(station.name.clone()) else {
             continue;
         };
+        let generation = statuses.get(&slug).map(gauges::StationStatus::generation);
         let Some(member) = serving_member(&plan, &console, slug.as_str()).cloned() else {
             continue;
         };
@@ -299,12 +305,19 @@ pub async fn poll_coverage(state: &AppState) {
                     .await
                     .ok()
                     .and_then(Result::ok);
-            (slug, view)
+            (slug, generation, view)
         });
     }
-    while let Some(Ok((slug, view))) = tasks.join_next().await {
-        if let Some(view) = view {
-            drought.observe(&slug, &view);
+    while let Some(Ok((slug, generation, view))) = tasks.join_next().await {
+        let Some(view) = view else {
+            continue;
+        };
+        drought.observe(&slug, &view);
+        if let Some(generation) = generation {
+            let now = now_ms();
+            console.gauges.update(&slug, |s| {
+                s.observe_store(generation, view.ready, now);
+            });
         }
     }
 }
@@ -422,11 +435,45 @@ fn station_slug(console: &Console, slug: &str) -> AutumnResult<StationSlug> {
         .ok_or_else(|| AutumnError::not_found_msg(format!("no station named {slug}")))
 }
 
+/// A supervisor operation that moves a station between processes.
+#[derive(Debug, Clone, Copy)]
+enum Handover {
+    Takeover,
+    Giveback,
+}
+
+/// Run `op` to its end, then mark the station restoring.
+///
+/// The operation runs in its own task. When the client goes away, the
+/// server drops the handler, but not the task: a takeover or a giveback
+/// never stops half way.
+async fn handover(console: Arc<Console>, station: StationSlug, op: Handover) -> AutumnResult<()> {
+    tokio::spawn(async move {
+        let sup = &console.supervisor;
+        match op {
+            Handover::Takeover => sup.takeover(station.as_str()).await,
+            Handover::Giveback => sup.giveback(station.as_str()).await,
+        }
+        .map_err(conflict)?;
+        let now = now_ms();
+        console.gauges.update(&station, |s| {
+            s.apply(StationEvent::Killed, now);
+            s.apply(StationEvent::RestoreStarted, now);
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|err| {
+        AutumnError::internal_server_error_msg(format!("the {op:?} task failed: {err}"))
+    })?
+}
+
 /// Kill a station with SIGKILL and let the standby take it over.
 ///
 /// # Errors
 ///
-/// 404 for an unknown station; 409 if the supervisor refuses.
+/// 404 for an unknown station; 409 if the supervisor refuses. A refused
+/// takeover kills nothing.
 #[post("/console/stations/{slug}/takeover")]
 #[public]
 pub async fn console_takeover(
@@ -436,16 +483,7 @@ pub async fn console_takeover(
     let console = console(&state)?;
     let drought = drought(&state)?;
     let station = station_slug(&console, &slug)?;
-    let sup = &console.supervisor;
-    if sup.is_running(station.as_str()).await {
-        sup.kill(station.as_str()).await.map_err(conflict)?;
-    }
-    sup.takeover(station.as_str()).await.map_err(conflict)?;
-    let now = now_ms();
-    console.gauges.update(&station, |s| {
-        s.apply(StationEvent::Killed, now);
-        s.apply(StationEvent::RestoreStarted, now);
-    });
+    handover(Arc::clone(&console), station, Handover::Takeover).await?;
     Ok(coverage_panel(&panel_view(&console, &drought)))
 }
 
@@ -463,16 +501,7 @@ pub async fn console_giveback(
     let console = console(&state)?;
     let drought = drought(&state)?;
     let station = station_slug(&console, &slug)?;
-    console
-        .supervisor
-        .giveback(station.as_str())
-        .await
-        .map_err(conflict)?;
-    let now = now_ms();
-    console.gauges.update(&station, |s| {
-        s.apply(StationEvent::Killed, now);
-        s.apply(StationEvent::RestoreStarted, now);
-    });
+    handover(Arc::clone(&console), station, Handover::Giveback).await?;
     Ok(coverage_panel(&panel_view(&console, &drought)))
 }
 

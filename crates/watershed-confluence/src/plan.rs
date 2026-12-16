@@ -296,6 +296,20 @@ impl Plan {
         Some(vars)
     }
 
+    /// The stations that send their flow to station `slug`, in flow order.
+    /// Empty for a headwater.
+    #[must_use]
+    pub fn upstream_of(&self, slug: &str) -> Vec<String> {
+        self.stations()
+            .filter(|m| {
+                self.downstream
+                    .iter()
+                    .any(|(from, to)| from == &m.name && to == slug)
+            })
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
     /// The log file of a process.
     #[must_use]
     pub fn log_path(&self, member: &Member) -> PathBuf {
