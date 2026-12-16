@@ -1,4 +1,4 @@
-"""Run the drill: `python3 -m tools.drill [--stage NAME ...] [--list] [--no-basin]`.
+"""Run the drill: `python3 -m tools.drill [--stage S] [--skip-stage S] [--list] [--no-basin]`.
 
 Writes `target/drill/results.json`. Exit 0 if no check failed, 1 otherwise.
 A skipped check is printed as SKIP with its reason.
@@ -13,24 +13,27 @@ import pkgutil
 import sys
 import time
 import traceback
+from pathlib import Path
 
 from . import core
 
 STAGE_MODULES = sorted(
-    m.name for m in pkgutil.iter_modules(__path__) if m.name.startswith("act")
-    or m.name in ("ridealong", "matrix")
+    m.name for m in pkgutil.iter_modules([str(Path(__file__).parent)])
+    if m.name not in ("core", "__main__")
 )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="drill")
     parser.add_argument("--stage", action="append", default=[], help="run only these stages")
+    parser.add_argument("--skip-stage", action="append", default=[], help="skip these stages")
     parser.add_argument("--list", action="store_true", help="list the checks and exit")
     parser.add_argument("--no-basin", action="store_true", help="skip checks that need the basin")
     args = parser.parse_args()
     for name in STAGE_MODULES:
         importlib.import_module(f"tools.drill.{name}")
-    checks = [c for c in core.REGISTRY if not args.stage or c.stage in args.stage]
+    checks = [c for c in core.REGISTRY
+              if (not args.stage or c.stage in args.stage) and c.stage not in args.skip_stage]
     if args.list:
         for c in checks:
             print(c.name)

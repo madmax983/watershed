@@ -8,7 +8,7 @@ use `ctx.basin`; the runner starts it once and stops it at the end.
 
 from __future__ import annotations
 
-import http.client
+import http.client as httpclient
 import json
 import os
 import shutil
@@ -103,7 +103,7 @@ def http(method: str, url_host: str, path: str, body: str | bytes | None = None,
          headers: dict | None = None, timeout: float = 10) -> tuple[int, dict, bytes]:
     """One HTTP/1.1 request to `host:port`. Returns status, headers, body."""
     host, port = url_host.rsplit(":", 1)
-    conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
+    conn = httpclient.HTTPConnection(host, int(port), timeout=timeout)
     try:
         payload = body.encode() if isinstance(body, str) else body
         hdrs = {"Connection": "close"}
@@ -120,7 +120,7 @@ def http(method: str, url_host: str, path: str, body: str | bytes | None = None,
         conn.close()
 
 
-class UnixHTTPConnection(http.client.HTTPConnection):
+class UnixHTTPConnection(httpclient.HTTPConnection):
     """HTTP over a Unix socket (a station has no TCP listener)."""
 
     def __init__(self, path: str, timeout: float = 10):
