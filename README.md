@@ -9,10 +9,13 @@ check that sees it. [`PITCH.md`](PITCH.md) maps all 62 entries to checks.
 ## Start the basin
 
 ```bash
-cargo run -p watershed-confluence
+tools/basin.sh
 ```
 
-Open <http://localhost:3000/console>. The confluence starts every station,
+The script builds the station and the confluence, then starts the
+confluence. `cargo run -p watershed-confluence` alone does not build the
+station binary. The drill starts its basin with this command (R1). Open
+<http://localhost:3000/console>. The confluence starts every station,
 the standby and (on request) a stranger. The console controls are rain, kill,
 freeze, thaw, restart, flood, takeover, giveback and the stranger.
 
@@ -72,10 +75,13 @@ are not tested.
 ./verify.sh --quick
 ```
 
-`verify.sh` runs eight steps: lints, tests and coverage, the Ledger lane, the
-capsule build and lane test, the contract sweep, the drill, the Durable
-Object stage, then the routes audit and Verus. `--quick` skips the drill and
-the Durable Object stage. A skipped step prints `SKIP` and its reason.
+`verify.sh` runs eight steps: lints and the tool self-tests, tests and
+coverage, the Ledger lane, the capsule build and lane test, the contract
+sweep, the drill, the Durable Object stage and the PITCH matrix over both
+drill runs, then the routes audit and Verus. `--quick` skips the drill, the
+Durable Object stage and the matrix. A skipped step prints `SKIP` and its
+reason. A drill step where some checks skipped prints `PART` and names them.
+In CI, a skip of the R14 check is a failure.
 
 The drill alone:
 
@@ -87,8 +93,10 @@ python3 -m tools.drill
 python3 -m tools.drill --stage act2
 ```
 
-It writes `target/drill/results.json`. Its last check fails if a check that
-`PITCH.md` names did not pass.
+It writes `target/drill/results.json` (or the file that `--out` names). Its
+last check fails if a check that `PITCH.md` names is not registered, or did
+not pass. `python3 -m tools.drill --merge A.json B.json` judges the matrix
+over two partial runs.
 
 ## What it needs
 

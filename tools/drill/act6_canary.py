@@ -206,13 +206,15 @@ def _release_run() -> Release:
     rel = Release(work)
     bins = work / "bin"
     bins.mkdir()
-    stable_bin = _binary(bins / "stable-station", [])
-    canary_bin = _binary(bins / "canary-station", ["--features", "canary"])
-    rel.notes.append("built: cargo build -p watershed-station --example release_station "
-                     "[--features canary]; the example keeps target/debug/watershed-station")
-    stable = _start("stable", stable_bin, work)
-    canary = _start("canary", canary_bin, work, {"AUTUMN_CANARY": "true"})
+    started: list[Station] = []
     try:
+        stable_bin = _binary(bins / "stable-station", [])
+        canary_bin = _binary(bins / "canary-station", ["--features", "canary"])
+        rel.notes.append("built: cargo build -p watershed-station --example release_station "
+                         "[--features canary]; the example keeps target/debug/watershed-station")
+        started.append(_start("stable", stable_bin, work))
+        started.append(_start("canary", canary_bin, work, {"AUTUMN_CANARY": "true"}))
+        stable, canary = started
         names = {s.name: s.call("GET", "/release")[2].decode() for s in (stable, canary)}
         if names != {"stable": "stable", "canary": "canary"}:
             raise RuntimeError(f"the binaries are not the two releases: {names}")
@@ -220,23 +222,23 @@ def _release_run() -> Release:
         for s in (stable, canary):
             rel.files[f"{s.name}.access"], rel.files[f"{s.name}.events"] = _collect(s, work)
         rel.rollback = _rollback(rel, stable, canary)
-    finally:
-        stop(stable.proc)
-        stop(canary.proc)
-    # A second stable run with another seed: the same message families with
-    # other digits, for the triage control.
-    again = _start("stable-2", stable_bin, work)
-    try:
+        while started:
+            stop(started.pop().proc)
+        # A second stable run with another seed: the same message families
+        # with other digits, for the triage control.
+        started.append(_start("stable-2", stable_bin, work))
         mix = _mix(2)
         bad = [r for r in mix if r[1].startswith("/trend/") and int(r[1][7:]) > 1000]
-        _drive([again], bad + [r for r in mix if r[1].startswith("/gauge?")][:200], rel)
-        _, rel.files["stable-2.events"] = _collect(again, work)
+        _drive(started, bad + [r for r in mix if r[1].startswith("/gauge?")][:200], rel)
+        _, rel.files["stable-2.events"] = _collect(started[0], work)
+        stop(started.pop().proc)
+        rel.shared_dir = _shared_dir(rel, stable_bin)
     finally:
-        stop(again.proc)
-    rel.shared_dir = _shared_dir(rel, stable_bin)
-    # The logs stay for a reader; the two binary copies (about 180 MB each)
-    # do not.
-    shutil.rmtree(bins, ignore_errors=True)
+        while started:
+            stop(started.pop().proc)
+        # The logs stay for a reader; the two binary copies (about 180 MB
+        # each) do not, also when the run fails.
+        shutil.rmtree(bins, ignore_errors=True)
     return rel
 
 

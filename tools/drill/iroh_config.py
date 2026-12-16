@@ -333,18 +333,45 @@ def _classify(trace: Path, own: set[str]) -> tuple[int, list[str], list[str]]:
     return sends, leaks, probes
 
 
+def _traced_basin(work: Path, trace: Path, procs: list) -> bool:
+    """Start the confluence under strace in a default environment. Wait
+    until six stations flow, then rain once. True when the rain is taken."""
+    port = free_port()
+    env = clean_env("AUTUMN_", "WATERSHED_")
+    env.update({
+        "WATERSHED_RUN_DIR": str(work / "basin-run"),
+        "WATERSHED_STATION_BIN": str(TARGET / "debug" / "watershed-station"),
+        "AUTUMN_SERVER__PORT": str(port),
+        "AUTUMN_SERVER__HOST": "127.0.0.1",
+    })
+    procs.append(_traced(["strace", "-f", "-qq", "-yy", "-o", str(trace), "-e",
+                          "trace=connect,sendto,sendmsg,sendmmsg",
+                          str(TARGET / "debug" / "watershed-confluence")],
+                         work / "basin.log", env, cwd=work))
+    addr = f"127.0.0.1:{port}"
+
+    def six_flowing() -> bool:
+        status, _, body = http("GET", addr, "/api/basin")
+        stations = json.loads(body)["stations"] if status == 200 else {}
+        return len(stations) == 6 and all(s["state"] == "flowing" for s in stations.values())
+
+    return (wait_for("six flowing stations under strace", six_flowing, 240, 1.0)
+            and http("POST", addr, "/console/rain")[0] == 200)
+
+
 @check("iroh", "r14_no_third_party_host")
 def r14(ctx):
-    """Entry 25, R14: two stations on iroh and `autumn iroh forward` send only on this host.
+    """Entry 25, R14: two stations on iroh, `autumn iroh forward` and a whole
+    basin (the confluence and every process it starts) send only on this host.
 
-    All three run under `strace -f -yy`. A UDP connect() with no data is a
+    Each runs under `strace -f -yy`. A UDP connect() with no data is a
     route probe (netwatch) and is reported, not failed.
     """
     if shutil.which("strace") is None:
         return SKIP, "strace is not installed"
     if autumn() is None:
         return SKIP, "the autumn CLI is not installed"
-    built = cargo(["build", "-q", "-p", "watershed-station"])
+    built = cargo(["build", "-q", "-p", "watershed-station", "-p", "watershed-confluence"])
     if built.returncode != 0:
         return False, built.stderr[-800:]
     probe = run(["strace", "-qq", "-e", "trace=none", "true"])
@@ -361,6 +388,7 @@ def r14(ctx):
     dial = {n: f"{ids[n]}@127.0.0.1:{udp[n]}" for n in keys}
     station = str(TARGET / "debug" / "watershed-station")
     procs, traces = [], []
+    flowing = False
     try:
         for name, other in (("alpha", "beta"), ("beta", "alpha")):
             trace = work / f"{name}.trace"
@@ -397,6 +425,9 @@ def r14(ctx):
         addr = f"127.0.0.1:{port}"
         forwarded = wait_for("forward", lambda: http("GET", addr, "/whoami")[0] == 200, 90, 0.5)
         _, _, who = http("GET", addr, "/whoami")
+        basin_trace = work / "basin.trace"
+        traces.append(basin_trace)
+        flowing = _traced_basin(work, basin_trace, procs)
     finally:
         for p in reversed(procs):
             _stop_group(p)
@@ -405,8 +436,10 @@ def r14(ctx):
     leaks = {k: v[1] for k, v in report.items() if v[1]}
     counts = {k: v[0] for k, v in report.items()}
     probes = sorted({p for v in report.values() for p in v[2]})
-    ok = joined and forwarded and cli_id in who.decode() and not leaks and all(counts.values())
-    return ok, (f"joined={joined} forwarded={forwarded} inet sends={counts} "
+    ok = (joined and forwarded and flowing and cli_id in who.decode() and not leaks
+          and all(counts.values()))
+    return ok, (f"joined={joined} forwarded={forwarded} basin flowing={flowing} "
+                f"inet sends={counts} "
                 f"sends off this host={leaks or 'none'} (own addresses {sorted(own)}) "
                 f"udp route probes (no data)={probes}")
 

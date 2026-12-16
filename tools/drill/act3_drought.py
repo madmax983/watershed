@@ -283,12 +283,25 @@ def console_colours(ctx):
     """Point 3: solid = covered, dashed = pending, gone = lost, on the console."""
     basin = ctx.need_basin()
     status, _, page = basin.get("/console")
-    _, _, panel = basin.get("/console/coverage")
     led = _ledger(basin)
+    if not led.get("readings"):
+        return False, f"the ledger of {STATION} has no readings: {led}"
+    _, _, panel = basin.get("/console/coverage")
     want = {"reading-solid": bool(_present(led, "covered") or _present(led, "stale")),
             "reading-gone": bool(led.get("lost"))}
     shown = {cls: cls.encode() in panel for cls in want}
-    ok = status == 200 and b'id="coverage"' in page and all(
+    # A flood makes readings pending for up to one ship interval, and the
+    # console polls every 0.5 s. Poll the panel; flood at most three times.
+    dashed = False
+    for _ in range(3):
+        if basin.post("/console/flood")[0] != 200:
+            break
+        dashed = wait_for("a dashed reading", lambda: b"reading-dashed"
+                          in basin.get("/console/coverage")[2], 3, 0.05)
+        if dashed:
+            break
+    shown["reading-dashed"] = dashed
+    ok = status == 200 and b'id="coverage"' in page and dashed and all(
         shown[c] for c, needed in want.items() if needed)
     return ok, f"wanted={want} shown={shown}"
 

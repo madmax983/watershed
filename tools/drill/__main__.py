@@ -1,7 +1,12 @@
-"""Run the drill: `python3 -m tools.drill [--stage S] [--skip-stage S] [--list] [--no-basin]`.
+"""Run the drill.
 
-Writes `target/drill/results.json`. Exit 0 if no check failed, 1 otherwise.
-A skipped check is printed as SKIP with its reason.
+`python3 -m tools.drill [--stage S] [--skip-stage S] [--require NAME] [--out FILE]
+[--list] [--no-basin]` runs checks. `--merge FILE...` judges the PITCH
+matrix over the results of earlier runs. `--skipped FILE` prints the checks
+that skipped in a results file.
+
+Writes `target/drill/results.json` (or `--out`). Exit 0 if no check failed,
+1 otherwise. A skipped check is printed as SKIP with its reason.
 """
 
 from __future__ import annotations
@@ -22,9 +27,16 @@ STAGE_MODULES = sorted(
     m.name for m in pkgutil.iter_modules([str(Path(__file__).parent)])
     if m.name not in ("core", "__main__")
 )
+MATRIX = "matrix.pitch_checks_passed"
 
 
 PITCH_CHECK = re.compile(r"check: `?([a-z0-9_]+\.[a-z0-9_]+)`?")
+
+
+def load_checks() -> None:
+    """Import each stage module, so that each check is in core.REGISTRY."""
+    for name in STAGE_MODULES:
+        importlib.import_module(f"tools.drill.{name}")
 
 
 def pitch_checks() -> dict[str, list[int]]:
@@ -39,44 +51,60 @@ def pitch_checks() -> dict[str, list[int]]:
     return named
 
 
-def matrix_result(results: list[core.Result], full: bool) -> core.Result:
+def matrix_result(results: list[core.Result], full: bool,
+                  selected: set[str] | None = None) -> core.Result:
     """R11: every check that PITCH.md names ran and passed.
 
-    In a partial run, only the named checks that ran are judged.
+    A named check that no stage registers always fails. In a full run every
+    named check is judged. In a partial run, the named checks in `selected`
+    (or, with no `selected`, those that ran) are judged.
     """
+    load_checks()
+    registered = {c.name for c in core.REGISTRY}
     status = {r.name: r.status for r in results}
     named = pitch_checks()
+    judged = set(named) if full else (selected if selected is not None else set(status))
     bad = [f"{name} (rows {rows}): {status.get(name, 'did not run')}"
            for name, rows in sorted(named.items())
-           if (full or name in status) and status.get(name) != "pass"]
+           if (name in judged and status.get(name) != "pass")]
+    bad += [f"{name} (rows {rows}): no stage registers this check"
+            for name, rows in sorted(named.items()) if name not in registered]
     rows = sum(len(r) for r in named.values())
     if bad:
-        return core.Result("matrix.pitch_checks_passed", "fail", "; ".join(bad))
-    judged = sum(1 for n in named if n in status)
-    return core.Result("matrix.pitch_checks_passed", "pass",
-                       f"{rows} rows; {judged} of {len(named)} named checks ran and passed")
+        return core.Result(MATRIX, "fail", "; ".join(bad))
+    ran = sum(1 for n in named if n in status)
+    return core.Result(MATRIX, "pass",
+                       f"{rows} rows; {ran} of {len(named)} named checks ran and passed")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(prog="drill")
-    parser.add_argument("--stage", action="append", default=[], help="run only these stages")
-    parser.add_argument("--skip-stage", action="append", default=[], help="skip these stages")
-    parser.add_argument("--list", action="store_true", help="list the checks and exit")
-    parser.add_argument("--no-basin", action="store_true", help="skip checks that need the basin")
-    args = parser.parse_args()
-    for name in STAGE_MODULES:
-        importlib.import_module(f"tools.drill.{name}")
-    checks = [c for c in core.REGISTRY
-              if (not args.stage or c.stage in args.stage) and c.stage not in args.skip_stage]
-    if args.list:
-        for c in checks:
-            print(c.name)
-        return 0
-    ctx = core.Context(work=core.scratch())
+def read_results(path: Path) -> list[core.Result]:
+    return [core.Result(**{k: r[k] for k in ("name", "status", "detail", "seconds") if k in r})
+            for r in json.loads(path.read_text())]
+
+
+def merge_results(paths: list[Path]) -> list[core.Result]:
+    """The check results of several runs, without their matrix rows."""
+    return [r for p in paths for r in read_results(p) if r.name != MATRIX]
+
+
+def require(results: list[core.Result], required: list[str]) -> list[core.Result]:
+    """A skip of a check in `required` is a failure."""
+    for r in results:
+        if r.name in required and r.status == "skip":
+            r.status = "fail"
+            r.detail = f"a required check skipped: {r.detail}"
+    return results
+
+
+def skipped_names(path: Path) -> list[str]:
+    """The checks that skipped in a results file."""
+    return [r["name"] for r in json.loads(path.read_text()) if r.get("status") == "skip"]
+
+
+def run_checks(checks: list[core.Registered], ctx: core.Context, no_basin: bool) -> list[core.Result]:
     results: list[core.Result] = []
     try:
-        if any(c.needs_basin for c in checks) and not args.no_basin:
-            core.build_binaries()
+        if any(c.needs_basin for c in checks) and not no_basin:
             ctx.basin = core.start_basin(ctx.work)
         for c in checks:
             started = time.monotonic()
@@ -98,15 +126,55 @@ def main() -> int:
     finally:
         if ctx.basin is not None:
             ctx.basin.stop()
-    results.append(matrix_result(results, full=not args.stage and not args.skip_stage))
+    return results
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="drill")
+    parser.add_argument("--stage", action="append", default=[], help="run only these stages")
+    parser.add_argument("--skip-stage", action="append", default=[], help="skip these stages")
+    parser.add_argument("--require", action="append", default=[],
+                        help="fail when this check skips")
+    parser.add_argument("--out", type=Path, default=core.TARGET / "drill" / "results.json",
+                        help="the results file")
+    parser.add_argument("--merge", nargs="+", type=Path,
+                        help="judge the matrix over these results files; run no check")
+    parser.add_argument("--skipped", type=Path, help="print the skipped checks of a results file")
+    parser.add_argument("--list", action="store_true", help="list the checks and exit")
+    parser.add_argument("--no-basin", action="store_true", help="skip checks that need the basin")
+    args = parser.parse_args()
+    if args.skipped:
+        print("\n".join(skipped_names(args.skipped)))
+        return 0
+    load_checks()
+    if args.merge:
+        results = merge_results(args.merge)
+        full = True
+        selected = None
+    else:
+        checks = [c for c in core.REGISTRY
+                  if (not args.stage or c.stage in args.stage) and c.stage not in args.skip_stage]
+        if args.list:
+            for c in checks:
+                print(c.name)
+            return 0
+        results = run_checks(checks, core.Context(work=core.scratch()), args.no_basin)
+        full = not args.stage and not args.skip_stage
+        selected = {c.name for c in checks}
+    results = require(results, args.require)
+    results.append(matrix_result(results, full, selected))
     print(f"{results[-1].status.upper():4}  {results[-1].name}", flush=True)
     if results[-1].status != "pass":
         print("      " + results[-1].detail, flush=True)
-    out = core.TARGET / "drill" / "results.json"
-    out.write_text(json.dumps([r.__dict__ for r in results], indent=2))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps([r.__dict__ for r in results], indent=2))
     counts = {s: sum(r.status == s for r in results) for s in ("pass", "fail", "skip")}
     print(json.dumps(counts))
-    return 1 if counts["fail"] else 0
+    if counts["fail"]:
+        return 1
+    # A clean run keeps no work directory; a failed run keeps them to read.
+    core.remove_scratch()
+    return 0
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ must name the deploy order for the canary break.
 
 Exit 0 when every expectation holds, 1 otherwise.
 Usage: tools/contract_sweep.py [--skip-release-check]
+With --skip-release-check, the release parts print SKIP, never PASS.
 """
 
 from __future__ import annotations
@@ -156,7 +157,9 @@ def release_check() -> list[str]:
 
 
 def main() -> int:
+    release = "--skip-release-check" not in sys.argv
     results = []
+    skipped = []
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
         copy_tree(tree)
@@ -179,23 +182,35 @@ def main() -> int:
             if m.caught_by == "build":
                 ok = out.returncode != 0 and "wire contract broken" in out.stderr
                 ok = ok and m.field in out.stderr
-                detail = out.stderr[-400:]
-            else:
+                results.append((m.name, ok, out.stderr[-400:]))
+            elif release:
                 ok, detail = release_break(tree, m.field)
-                ok = ok and out.returncode == 0
+                results.append((m.name, ok and out.returncode == 0, detail))
+            else:
+                results.append((f"{m.name}: the build passes", out.returncode == 0,
+                                out.stderr[-400:]))
+                skipped.append(f"{m.name}: the release check (--skip-release-check)")
             path.write_text(original)
-            results.append((m.name, ok, detail))
-    if "--skip-release-check" not in sys.argv:
-        if shutil.which("autumn") is None:
-            results.append(("release check", False, "the autumn CLI is not on PATH"))
-        else:
-            problems = release_check()
-            results.append(("release check names the deploy order", not problems, "; ".join(problems)))
+        # The checks share the target with the main tree, and cargo keys a
+        # path crate by its place in the workspace. Check the restored tree
+        # again, so that no mutant artefact stays newer than the main sources.
+        again = check(tree)
+        results.append(("restored tree builds again", again.returncode == 0, again.stderr[-400:]))
+    if not release:
+        skipped.append("release check names the deploy order (--skip-release-check)")
+    elif shutil.which("autumn") is None:
+        results.append(("release check", False, "the autumn CLI is not on PATH"))
+    else:
+        problems = release_check()
+        results.append(("release check names the deploy order", not problems, "; ".join(problems)))
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
         if not ok:
             print(f"      {detail.strip()}")
-    print(json.dumps({"passed": sum(ok for _, ok, _ in results), "total": len(results)}))
+    for name in skipped:
+        print(f"SKIP  {name}")
+    print(json.dumps({"passed": sum(ok for _, ok, _ in results), "total": len(results),
+                      "skipped": len(skipped)}))
     return 0 if all(ok for _, ok, _ in results) else 1
 
 

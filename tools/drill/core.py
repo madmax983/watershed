@@ -11,7 +11,9 @@ from __future__ import annotations
 import http.client as httpclient
 import json
 import os
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -196,32 +198,33 @@ class Basin:
                 self.proc.wait()
 
 
-def build_binaries() -> None:
-    """Build both binaries once."""
-    out = run(["cargo", "build", "-q", "-p", "watershed-station", "-p", "watershed-confluence"],
-              cwd=ROOT, timeout=3600)
-    if out.returncode != 0:
-        raise RuntimeError(f"cargo build failed: {out.stderr[-2000:]}")
+# R1: the README start command. The drill starts its basin with it, so the
+# documented command runs in every drill.
+START_COMMAND = "tools/basin.sh"
 
 
 def start_basin(work: Path) -> Basin:
-    """Start the confluence (which starts every station) and wait for it."""
+    """Run START_COMMAND (it builds, then starts every station) and wait for the console."""
     port = free_port()
     run_dir = work / "run"
     log = work / "confluence.log"
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k != "WATERSHED_STATION_BIN"}
     env.update({
+        "CARGO_TARGET_DIR": str(TARGET),
         "WATERSHED_RUN_DIR": str(run_dir),
         "AUTUMN_SERVER__PORT": str(port),
         "AUTUMN_SERVER__HOST": "127.0.0.1",
-        "WATERSHED_STATION_BIN": str(TARGET / "debug" / "watershed-station"),
     })
-    proc = subprocess.Popen([str(TARGET / "debug" / "watershed-confluence")], env=env,
-                            stdout=log.open("w"), stderr=subprocess.STDOUT, cwd=work)
+    with log.open("w") as out:
+        proc = subprocess.Popen([str(ROOT / START_COMMAND)], env=env, stdout=out,
+                                stderr=subprocess.STDOUT, cwd=work)
     basin = Basin(proc, f"127.0.0.1:{port}", run_dir, log)
-    if not wait_for("the console", lambda: basin.get("/api/basin")[0] == 200, 90):
+    # The deadline covers a build from a clean target.
+    up = wait_for("the console", lambda: proc.poll() is not None
+                  or basin.get("/api/basin")[0] == 200, 3600)
+    if not up or proc.poll() is not None:
         basin.stop()
-        raise RuntimeError(f"the confluence did not start; see {log}")
+        raise RuntimeError(f"{START_COMMAND} did not start the console; see {log}")
     return basin
 
 
@@ -239,11 +242,22 @@ class Context:
         return self.basin
 
 
+_SCRATCH: list[Path] = []
+
+
 def scratch() -> Path:
     """A fresh work directory under target/drill."""
     base = TARGET / "drill"
     base.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="work-", dir=base))
+    made = Path(tempfile.mkdtemp(prefix="work-", dir=base))
+    _SCRATCH.append(made)
+    return made
+
+
+def remove_scratch() -> None:
+    """Remove the work directories of this run. Other runs keep theirs."""
+    while _SCRATCH:
+        shutil.rmtree(_SCRATCH.pop(), ignore_errors=True)
 
 
 @dataclass
@@ -335,6 +349,45 @@ def stop(proc: subprocess.Popen, sig: int | None = None, timeout: float = 20) ->
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def stop_group(proc: subprocess.Popen, sig: int = signal.SIGINT, timeout: float = 10) -> None:
+    """Signal the process group of `proc` (made with start_new_session), then kill it."""
+    for each in (sig, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, each)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=timeout)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
+def watch_output(cmd: list[str], log: Path, words: list[str], deadline: float,
+                 env: dict[str, str] | None = None) -> tuple[bool, str, subprocess.Popen]:
+    """Start `cmd`, poll its output until every word in `words` shows, then stop it.
+
+    Gives (seen, the output without terminal escapes, the stopped process).
+    """
+    with log.open("w") as out:
+        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+
+    def text() -> str:
+        return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", " ", log.read_text(errors="replace"))
+
+    try:
+        seen = wait_for("the output", lambda: all(w in text() for w in words)
+                        or proc.poll() is not None, deadline)
+        seen = seen and all(w in text() for w in words)
+    finally:
+        stop_group(proc)
+    return seen, text(), proc
 
 
 def access_log(log: Path) -> list[tuple[str, str, int, str]]:

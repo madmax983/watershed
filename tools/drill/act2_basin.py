@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 
-from .core import ROOT, TARGET, autumn, check, free_port, http, run, unix_http, wait_for, SKIP
+from .core import (ROOT, SKIP, TARGET, autumn, check, free_port, http, run, unix_http, wait_for,
+                   watch_output)
 
 MEMBERS = 8  # six stations, the standby and the confluence
 
@@ -87,34 +87,45 @@ def total_converges(ctx):
 
 @check("act2", "stranger_is_refused_and_counted", needs_basin=True)
 def stranger_refused(ctx):
-    """R2, I-1, entry 17: a stranger is refused before data is read; the refusal is counted."""
+    """R2, I-1, entry 17: every member refuses the stranger and counts it; it never joins."""
     basin = ctx.need_basin()
     status, _, _ = basin.post("/console/stranger")
     if status != 200:
         return False, f"/console/stranger answered {status}"
-    stranger_id = basin.plan()["stranger"]["id"]
 
-    def refused():
+    def every_member_refused() -> bool:
         report = basin.report()
-        return report["stranger_running"] and sum(report["refusals"].values()) >= 1
+        counts = report["refusals"]
+        return (report["stranger_running"] and len(counts) == MEMBERS - 1
+                and all(n > 0 for n in counts.values()))
 
-    ok = wait_for("a counted refusal", refused, 60)
+    ok = wait_for("a counted refusal on every member", every_member_refused, 60)
     views = _station_views(basin)
-    leaked = [n for n, v in views.items() if any(stranger_id in m or m == "stranger" for m in v["members"])]
-    return ok and not leaked, f"refusals={basin.report()['refusals']} leaked={leaked}"
+    # A member row is "<cluster node id> <status>"; the stranger's node id is "stranger".
+    leaked = [n for n, v in views.items() if any(m.split(" ", 1)[0] == "stranger"
+                                                  for m in v["members"])]
+    sizes = {n: len(v["members"]) for n, v in views.items()}
+    eight = bool(sizes) and all(n == MEMBERS for n in sizes.values())
+    return ok and eight and not leaked, (f"refusals={basin.report()['refusals']} "
+                                         f"leaked={leaked} members={sizes}")
+
+
+CLIENT_GATE = "is not a peer this app named"
 
 
 @check("act2", "call_to_unlisted_peer_fails", needs_basin=True)
 def unlisted_dial(ctx):
-    """I-3, entry 20: a station's call to a listed peer works; to the stranger it fails."""
+    """I-3, entry 20: a station's call to a listed peer works; to the stranger it
+    fails in the client, before anything leaves."""
     basin = ctx.need_basin()
     stations = sorted(_stations(basin))
     a, b = stations[0], stations[1]
     _, _, good = basin.post("/api/dial", json.dumps({"from": a, "to": b}))
     _, _, bad = basin.post("/api/dial", json.dumps({"from": a, "to": "stranger"}))
     good_ok = json.loads(good).get("ok") is True
-    bad_ok = json.loads(bad).get("ok") is True
-    return good_ok and not bad_ok, f"listed={good!r} stranger={bad!r}"
+    refused = json.loads(bad)
+    gate = refused.get("ok") is False and CLIENT_GATE in str(refused.get("detail", ""))
+    return good_ok and gate, f"listed={good!r} stranger={bad!r}"
 
 
 def _doctor(env: dict[str, str], cwd) -> subprocess.CompletedProcess:
@@ -208,11 +219,10 @@ def monitor_iroh(ctx):
     station = sorted(_stations(basin))[0]
     cmd = (f"stty cols 160 rows 48; {autumn()} monitor --url iroh://{plan[station]['dial']} "
            f"--iroh-key {plan['operator']['key_path']}")
-    out = run(["timeout", "-s", "INT", "12", "script", "-qfec", cmd, "/dev/null"],
-              env={"TERM": "xterm-256color", "COLUMNS": "160", "LINES": "48"}, timeout=40)
-    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", " ", out.stdout)
-    ok = "Overview" in text and "Uptime" in text
-    return ok, f"exit={out.returncode} text={' '.join(text.split())[:300]!r}"
+    env = dict(os.environ, TERM="xterm-256color", COLUMNS="160", LINES="48")
+    seen, text, proc = watch_output(["script", "-qfec", cmd, "/dev/null"], ctx.work / "monitor.log",
+                                    ["Overview", "Uptime"], deadline=90, env=env)
+    return seen, f"exit={proc.returncode} text={' '.join(text.split())[:300]!r}"
 
 
 @check("act2", "kill_marks_dry_and_restart_flows", needs_basin=True)

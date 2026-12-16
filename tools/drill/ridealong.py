@@ -92,9 +92,14 @@ def tls_toml(work: Path, extra: str = "") -> str:
             f"{extra}\n")
 
 
+def has_ml_kem(version: tuple = ssl.OPENSSL_VERSION_INFO) -> bool:
+    """True when an OpenSSL of this `version` offers X25519MLKEM768 (3.5 and later)."""
+    return tuple(version[:2]) >= (3, 5)
+
+
 def python_tls(work: Path, port: int) -> tuple[bool, str]:
-    """A handshake with Python's `ssl`. Its OpenSSL 3.5 offers X25519MLKEM768
-    first, so it is a hybrid post-quantum client."""
+    """A handshake with Python's `ssl`. On OpenSSL 3.5 or later it offers
+    X25519MLKEM768 first, so it is a hybrid post-quantum client."""
     context = ssl.create_default_context(cafile=str(work / "ca.pem"))
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
@@ -102,6 +107,24 @@ def python_tls(work: Path, port: int) -> tuple[bool, str]:
                 return True, f"{tls.version()} via {ssl.OPENSSL_VERSION}"
     except (ssl.SSLError, OSError) as err:
         return False, f"{err} via {ssl.OPENSSL_VERSION}"
+
+
+PQ_WANT = {"classical -> post_quantum_only": False, "classical -> hybrid": True,
+           "ML-KEM -> post_quantum_only": True}
+ML_KEM_LEG = "ML-KEM -> post_quantum_only"
+
+
+def pq_verdict(results: dict[str, tuple[bool, str]]) -> tuple:
+    """Judge the handshakes. With no ML-KEM leg the check skips; it never passes."""
+    detail = "entry 55: " + "; ".join(
+        f"{k}: {'accepted' if ok else 'refused'} ({why})" for k, (ok, why) in results.items())
+    wrong = [k for k, (ok, _) in results.items() if ok != PQ_WANT[k]]
+    if wrong:
+        return False, f"{detail}; wrong: {wrong}"
+    if ML_KEM_LEG not in results:
+        return SKIP, (f"{detail}; no ML-KEM client: Python's {ssl.OPENSSL_VERSION} is before "
+                      "OpenSSL 3.5. ridealong.pq_tls_tests covers the hybrid client in Rust")
+    return True, detail
 
 
 def openssl_classical(work: Path, port: int) -> tuple[bool, str]:
@@ -239,8 +262,9 @@ def pq_tls_tests(ctx):
 
 @check("ridealong", "pq_tls_external_clients")
 def pq_tls_external_clients(ctx):
-    """Two clients outside Rust: `openssl s_client` 3.0 (classical only) and
-    Python `ssl` on OpenSSL 3.5 (hybrid ML-KEM)."""
+    """Two clients outside Rust: `openssl s_client` (classical groups only) and
+    Python `ssl` on OpenSSL 3.5 or later (hybrid ML-KEM). With an older
+    OpenSSL, Python has no ML-KEM, so the check skips."""
     work = scratch() / "pq"
     make_certs(work)
     strict = House(work / "strict", tls_toml(work, 'key_exchange = "post_quantum_only"'))
@@ -251,13 +275,10 @@ def pq_tls_external_clients(ctx):
         results = {
             "classical -> post_quantum_only": openssl_classical(work, strict.port),
             "classical -> hybrid": openssl_classical(work, hybrid.port),
-            "ML-KEM -> post_quantum_only": python_tls(work, strict.port),
         }
-        want = {"classical -> post_quantum_only": False, "classical -> hybrid": True,
-                "ML-KEM -> post_quantum_only": True}
-        detail = "entry 55: " + "; ".join(
-            f"{k}: {'accepted' if ok else 'refused'} ({why})" for k, (ok, why) in results.items())
-        return all(results[k][0] == v for k, v in want.items()), detail
+        if has_ml_kem():
+            results[ML_KEM_LEG] = python_tls(work, strict.port)
+        return pq_verdict(results)
     finally:
         strict.stop()
         hybrid.stop()

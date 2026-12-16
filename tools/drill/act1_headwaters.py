@@ -93,7 +93,10 @@ def _test(package: str, target: str, *filters: str):
         args += ["--", *filters]
     out = cargo(args)
     passed = re.findall(r"test result: ok\. (\d+) passed", out.stdout)
-    return out.returncode == 0, f"exit={out.returncode} passed={passed} {out.stderr[-600:] if out.returncode else ''}"
+    # cargo exits 0 when a name filter matches no test, so count the tests.
+    ran = sum(int(n) for n in passed)
+    return out.returncode == 0 and ran > 0, (
+        f"exit={out.returncode} passed={passed} {out.stderr[-600:] if out.returncode else ''}")
 
 
 @check("act1", "ui_crate_has_no_autumn_web")

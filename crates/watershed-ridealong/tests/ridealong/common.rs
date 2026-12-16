@@ -73,6 +73,16 @@ impl House {
     /// Write `autumn.toml` (with [`DIR_MARK`] replaced by the work directory),
     /// then start the binary with `vars`. `prepare` can add files first.
     pub fn launch(toml: &str, vars: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Started {
+        Self::launch_within(DEADLINE, toml, vars, prepare)
+    }
+
+    /// [`House::launch`] with a start deadline.
+    pub fn launch_within(
+        deadline: Duration,
+        toml: &str,
+        vars: &[(&str, &str)],
+        prepare: impl FnOnce(&Path),
+    ) -> Started {
         let dir = tempfile::tempdir().expect("tempdir");
         prepare(dir.path());
         let toml = toml.replace(DIR_MARK, &dir.path().display().to_string());
@@ -91,26 +101,28 @@ impl House {
         for (k, v) in vars {
             cmd.env(k, v);
         }
-        let mut child = cmd
+        let child = cmd
             .stdin(Stdio::null())
             .stdout(log.try_clone().expect("log"))
             .stderr(log)
             .spawn()
             .expect("start the gauge house");
+        // Own the child before the first assert: a failed start drops the
+        // house, and the drop stops the process.
+        let mut house = Self { child, port, dir };
         let mut exited = None;
-        let up = poll(DEADLINE, || {
-            if let Ok(Some(status)) = child.try_wait() {
+        let up = poll(deadline, || {
+            if let Ok(Some(status)) = house.child.try_wait() {
                 exited = Some(status);
                 return true;
             }
             TcpStream::connect(("127.0.0.1", port)).is_ok()
         });
         assert!(up, "the gauge house did not start");
-        let read_log = |d: &Path| std::fs::read_to_string(d.join("house.log")).unwrap_or_default();
-        if let Some(status) = exited {
-            return Started::Exited(status, read_log(dir.path()));
+        match exited {
+            Some(status) => Started::Exited(status, house.log()),
+            None => Started::Running(house),
         }
-        Started::Running(Self { child, port, dir })
     }
 
     /// Start and expect the process to run.
@@ -140,6 +152,10 @@ impl House {
 
 impl Drop for House {
     fn drop(&mut self) {
+        // A reaped child's id may belong to another process now.
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
         let _ = Command::new("kill")
             .args(["-TERM", &self.child.id().to_string()])
             .stdout(Stdio::null())
