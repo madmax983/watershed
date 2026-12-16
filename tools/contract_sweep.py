@@ -22,6 +22,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 API = "crates/watershed-station/src/api.rs"
+# A shared CARGO_TARGET_DIR is used as it is, so the sweep makes no second
+# target directory. Without one, the sweep builds in target/sweep.
+SWEEP_TARGET = os.environ.get("CARGO_TARGET_DIR") or str(ROOT / "target" / "sweep")
 
 
 @dataclass(frozen=True)
@@ -90,7 +93,7 @@ def copy_tree(dest: Path) -> None:
 
 def check(tree: Path, extra: list[str] | None = None) -> subprocess.CompletedProcess:
     """`cargo check` the confluence in `tree`, sharing the main target dir."""
-    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target" / "sweep"))
+    env = dict(os.environ, CARGO_TARGET_DIR=SWEEP_TARGET)
     return subprocess.run(
         ["cargo", "check", "-q", "-p", "watershed-confluence", *(extra or [])],
         cwd=tree,
@@ -105,7 +108,7 @@ def release_break(tree: Path, field: str) -> tuple[bool, str]:
     """The mutant tree against release 1 must be unsafe and name `field`."""
     if shutil.which("autumn") is None:
         return False, "the autumn CLI is not on PATH"
-    env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target" / "sweep"))
+    env = dict(os.environ, CARGO_TARGET_DIR=SWEEP_TARGET)
     out = subprocess.run(
         ["autumn", "contracts", "check", "--against", "contracts/release-1.json"],
         cwd=tree, env=env, capture_output=True, text=True, check=False,

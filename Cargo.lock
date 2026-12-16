@@ -5942,6 +5942,7 @@ dependencies = [
  "basin",
  "diesel",
  "hex",
+ "maud",
  "proptest",
  "serde",
  "serde_json",

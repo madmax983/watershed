@@ -1,0 +1,25 @@
+# The service level objectives of the station release gate (Act 6).
+#
+# `autumn slo check` and `autumn slo replay` read this file. Point
+# AUTUMN_MANIFEST_DIR at this directory. The station itself does not read it.
+
+[[slo]]
+name = "station-available"
+objective = 99.0
+sli = "availability"
+description = "Each station route answers without a 5xx."
+
+[[slo]]
+name = "manual-readings"
+objective = 99.0
+sli = "availability"
+route = "/gauge/readings"
+description = "The gauge form stores each manual reading."
+
+[[slo]]
+name = "level-fast"
+objective = 99.0
+sli = "latency"
+route = "/level"
+threshold_ms = 1000
+description = "A level read takes at most one second."

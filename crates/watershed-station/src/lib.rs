@@ -5,6 +5,7 @@
 //! and sends its discharge downstream with a wire client.
 
 pub mod api;
+pub mod canary;
 pub mod core;
 pub mod fleets;
 pub mod hydro;
@@ -53,7 +54,7 @@ pub fn app(settings: Settings) -> AppBuilder {
     };
     let loops = HydroLoops::default();
     let stop = loops.clone();
-    autumn_web::app()
+    canary::mount(autumn_web::app())
         .routes(routes![
             api::level,
             api::report_flow,
