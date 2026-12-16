@@ -122,7 +122,7 @@ class ProofNumbers(unittest.TestCase):
 
 # Named in PITCH.md; another change registers it. Remove from this set
 # when `python3 -m tools.drill --list` shows it.
-REGISTERED_ELSEWHERE = {"act2.base_urls_client_over_iroh"}
+REGISTERED_ELSEWHERE: set[str] = set()
 
 
 class PitchChecks(unittest.TestCase):

@@ -194,3 +194,37 @@ fn a_mid_station_takeover_carries_the_upstream_flow() {
         |_| flow_reaches(&alder, &birch, 11, &cedar),
     );
 }
+
+/// A station that is frozen during a takeover misses the rewire call. The
+/// thaw gives it its downstream again, so its flow reaches the successor.
+#[test]
+fn a_station_thawed_after_a_takeover_sends_to_the_successor() {
+    let basin = Basin::start();
+    basin.wait_for("six flowing stations", DEADLINE, |b| {
+        STATIONS.iter().all(|s| state(b, s) == "flowing")
+    });
+    let (alder, birch, cedar, standby) = (
+        basin.socket("alder"),
+        basin.socket("birch"),
+        basin.socket("cedar"),
+        basin.socket("standby"),
+    );
+    basin.wait_for("cedar to hear alder and birch", DEADLINE, |_| {
+        store_open(&cedar) && flow_reaches(&alder, &birch, 2, &cedar)
+    });
+
+    let (status, page) = basin.post("/console/stations/alder/freeze", None);
+    assert!(status < 400, "{status} {page}");
+    let (status, page) = basin.post("/console/stations/cedar/takeover", None);
+    assert_eq!(status, 200, "{page}");
+    // Thaw only after the rewire call to the frozen alder gives up.
+    basin.wait_for("the rewire of the frozen alder to give up", DEADLINE, |b| {
+        b.log().contains("did not take its new downstream")
+    });
+    let (status, page) = basin.post("/console/stations/alder/thaw", None);
+    assert!(status < 400, "{status} {page}");
+
+    basin.wait_for("the successor to hear the thawed alder", DEADLINE, |_| {
+        flow_reaches(&alder, &birch, 5, &standby)
+    });
+}

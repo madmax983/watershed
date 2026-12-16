@@ -108,8 +108,11 @@ in the source: `send_signed` returns true when it builds a frame
 (`cluster/node.rs:539-551`), and the push loop counts each one as sent
 (`:416-424`). `pushes_unsendable` grows only for a frame that cannot be
 signed or framed (`:520-531`). The metric help says "handed to the cluster
-transport", so no counter shows the loss. No Watershed check reads the two
-counters yet. F-10 shows the one-member view that goes with it.
+transport", so no counter shows the loss. Check:
+`crates/watershed-confluence/tests/nat_standin.rs`
+`on_tcp_an_undialable_station_stays_alone` reads both counters on the TCP
+stand-in: `pushes_sent_total` grows, `pushes_unsendable_total` stays 0, and
+the hidden station still sees one member. F-10 shows the same view.
 
 ### F-6. A wire client base URL does not allow the peer
 An `iroh://` base URL in `wire_client!` does not authorize the peer. The peer

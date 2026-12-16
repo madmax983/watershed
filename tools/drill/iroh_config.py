@@ -241,6 +241,11 @@ def n0(ctx):
                   "run (doctor's n0 case above checks the config only)")
 
 
+# --seccomp-bpf stops a traced process only on the traced calls. Without it,
+# eight iroh processes under ptrace are too slow on a small CI runner.
+STRACE = ["strace", "--seccomp-bpf"]
+
+
 def _traced(cmd: list[str], log: Path, env: dict[str, str], cwd: Path | None = None):
     """Start `strace ... <program>` in its own process group.
 
@@ -343,7 +348,7 @@ def _traced_basin(work: Path, trace: Path, procs: list) -> bool:
         "AUTUMN_SERVER__PORT": str(port),
         "AUTUMN_SERVER__HOST": "127.0.0.1",
     })
-    procs.append(_traced(["strace", "-f", "-qq", "-yy", "-o", str(trace), "-e",
+    procs.append(_traced([*STRACE, "-f", "-qq", "-yy", "-o", str(trace), "-e",
                           "trace=connect,sendto,sendmsg,sendmmsg",
                           str(TARGET / "debug" / "watershed-confluence")],
                          work / "basin.log", env, cwd=work))
@@ -354,8 +359,16 @@ def _traced_basin(work: Path, trace: Path, procs: list) -> bool:
         stations = json.loads(body)["stations"] if status == 200 else {}
         return len(stations) == 6 and all(s["state"] == "flowing" for s in stations.values())
 
-    return (wait_for("six flowing stations under strace", six_flowing, 240, 1.0)
-            and http("POST", addr, "/console/rain")[0] == 200)
+    if not wait_for("six flowing stations under strace", six_flowing, 300, 1.0):
+        try:
+            status, _, body = http("GET", addr, "/api/basin")
+            seen = f"{status} {body[:600]!r}"
+        except OSError as err:
+            seen = f"no answer ({err})"
+        log = (work / "basin.log").read_text(errors="replace")[-1500:]
+        print(f"      basin not flowing: /api/basin {seen}\n      log tail: {log}")
+        return False
+    return http("POST", addr, "/console/rain")[0] == 200
 
 
 @check("iroh", "r14_no_third_party_host")
@@ -373,7 +386,7 @@ def r14(ctx):
     built = cargo(["build", "-q", "-p", "watershed-station", "-p", "watershed-confluence"])
     if built.returncode != 0:
         return False, built.stderr[-800:]
-    probe = run(["strace", "-qq", "-e", "trace=none", "true"])
+    probe = run([*STRACE, "-f", "-qq", "-e", "trace=connect", "true"])
     if probe.returncode != 0:
         return SKIP, f"strace cannot trace here: {probe.stderr.strip()[:200]}"
     work = Path(tempfile.mkdtemp(prefix="iroh-r14-", dir=ctx.work))
@@ -402,7 +415,7 @@ def r14(ctx):
                 "AUTUMN_IROH__SERVE_APP": "true",
                 "AUTUMN_IROH__ALLOWED_PEERS": f"{cli_id},{ids[other]}",
             })
-            procs.append(_traced(["strace", "-f", "-qq", "-yy", "-o", str(trace), "-e",
+            procs.append(_traced([*STRACE, "-f", "-qq", "-yy", "-o", str(trace), "-e",
                                 "trace=connect,sendto,sendmsg,sendmmsg", station],
                                work / f"{name}.log", env, cwd=work))
 
@@ -417,7 +430,7 @@ def r14(ctx):
         port = free_port()
         fwd_trace = work / "forward.trace"
         traces.append(fwd_trace)
-        procs.append(_traced(["strace", "-f", "-qq", "-yy", "-o", str(fwd_trace), "-e",
+        procs.append(_traced([*STRACE, "-f", "-qq", "-yy", "-o", str(fwd_trace), "-e",
                             "trace=connect,sendto,sendmsg,sendmmsg", autumn(), "iroh", "forward",
                             dial["alpha"], "--listen", f"127.0.0.1:{port}", "--iroh-key",
                             str(cli_key)], work / "forward.log", clean_env("AUTUMN_")))

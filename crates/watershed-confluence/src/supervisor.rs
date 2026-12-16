@@ -18,7 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use watershed_station::api::{Downstream, rewire_endpoint};
 
-use crate::plan::{MemberKind, Plan};
+use crate::plan::{Member, MemberKind, Plan};
 
 /// The name of the standby process.
 pub const STANDBY: &str = "standby";
@@ -305,7 +305,20 @@ impl Supervisor {
     ///
     /// Returns a [`SupervisorError`] if the process is not running.
     pub async fn thaw(&self, name: &str) -> Result<(), SupervisorError> {
-        self.signal(name, Signal::SIGCONT).await
+        self.signal(name, Signal::SIGCONT).await?;
+        // A frozen station misses the rewire calls of a takeover or a
+        // giveback. Give each station this process serves its downstream.
+        let served: Vec<StationSlug> = self
+            .plan
+            .stations()
+            .filter_map(Member::slug)
+            .filter(|slug| self.served_by(slug) == name)
+            .cloned()
+            .collect();
+        for slug in served {
+            self.rewire(&slug).await;
+        }
+        Ok(())
     }
 
     /// SIGTERM the process and wait up to `deadline` for it to go, then
@@ -359,6 +372,30 @@ impl Supervisor {
     /// `slug` now. Each call is tried until [`REWIRE_DEADLINE`]. A station
     /// that does not answer (dead or frozen) is logged and left; a station
     /// that starts later gets the right URL from [`Self::start`].
+    /// Point `slug`'s process at the process that serves its downstream
+    /// now. Tried until [`REWIRE_DEADLINE`]; a failure is logged.
+    async fn rewire(&self, slug: &StationSlug) {
+        let Some(state) = self.link.0.get() else {
+            return;
+        };
+        let (Some(member), Some(url)) = (
+            self.plan.member(&self.served_by(slug)),
+            self.downstream_url(slug),
+        ) else {
+            return;
+        };
+        let client = WiringClient::new(self.plan.iroh_url(member), Client::from_state(state));
+        if rewire_until(client, url.clone()).await {
+            tracing::info!(station = slug.as_str(), downstream = %url, "supervisor: rewired");
+        } else {
+            tracing::warn!(
+                station = slug.as_str(),
+                downstream = %url,
+                "supervisor: the station did not take its new downstream"
+            );
+        }
+    }
+
     async fn rewire_upstream(&self, slug: &StationSlug) {
         let Some(state) = self.link.0.get() else {
             tracing::warn!(

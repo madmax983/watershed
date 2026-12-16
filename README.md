@@ -34,8 +34,10 @@ station.
   proxy header such as `x-forwarded-host`) gets 403. A remote edge must
   forward only `/s/*`, `/me/*`, `/static/*` and `/_autumn/csrf` to the
   confluence.
-- The console controls (kill, freeze, thaw, restart, rain, stranger) and
-  `POST /api/dial` answer 403 to a browser request from another origin.
+- The console controls (kill, freeze, thaw, restart, rain, stranger,
+  flood, takeover, giveback), `POST /api/dial` and
+  `POST /api/sketches/readings` answer 403 to a browser request from another
+  origin.
 - Edge sign-in needs the seeded reader. The reader name, its password and
   the admin token are in `<run dir>/edge-seed.json` (default
   `.watershed/edge-seed.json` in the working directory, mode 0600). The
@@ -47,8 +49,9 @@ station.
 - The gauge reader needs `WATERSHED_GAUGE_CALLERS='name=token,...'` (MCP
   bearer tokens, 16 or more characters) and
   `WATERSHED_GAUGE_HYDROLOGISTS='name=key,...'` (desk keys for the sign-off
-  page, also 16 or more characters). The two lists must not share a secret. With neither set, the
-  process starts but refuses every tool call and every sign-off.
+  page, also 16 or more characters). The two lists must not share a
+  secret. With neither set, the process starts but refuses every tool call
+  and every sign-off.
 
 ## How it fits
 

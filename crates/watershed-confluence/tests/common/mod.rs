@@ -79,6 +79,12 @@ impl Basin {
         basin
     }
 
+    /// The confluence log so far.
+    #[allow(dead_code, reason = "not every test reads the log")]
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("confluence.log")).unwrap_or_default()
+    }
+
     /// Send one request. Returns status and body.
     pub fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
         let Ok(mut stream) = TcpStream::connect(&self.addr) else {
