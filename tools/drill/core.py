@@ -1,0 +1,246 @@
+"""Drill core: the check registry, the basin under test, and helpers.
+
+A check is a function `fn(ctx) -> (passed, detail)` registered with
+`@check(stage, name)`. A check may return `SKIP` with a reason; a skip is
+printed as skipped, never as passed. Checks that need the running basin
+use `ctx.basin`; the runner starts it once and stops it at the end.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+SKIP = "skip"
+
+
+@dataclass
+class Registered:
+    """One registered check."""
+
+    stage: str
+    name: str
+    fn: Callable[["Context"], tuple]
+    needs_basin: bool
+
+
+REGISTRY: list[Registered] = []
+
+
+def check(stage: str, name: str, needs_basin: bool = False):
+    """Register a check. The full name is `<stage>.<name>`."""
+
+    def wrap(fn):
+        REGISTRY.append(Registered(stage, f"{stage}.{name}", fn, needs_basin))
+        return fn
+
+    return wrap
+
+
+@dataclass
+class Result:
+    """The outcome of one check."""
+
+    name: str
+    status: str  # "pass", "fail" or "skip"
+    detail: str = ""
+    seconds: float = 0.0
+
+
+def free_port() -> int:
+    """A free loopback TCP port."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None,
+        timeout: float = 600, input_text: str | None = None) -> subprocess.CompletedProcess:
+    """Run a command and capture its output. Never raises on a non-zero exit."""
+    full_env = dict(os.environ)
+    if env:
+        full_env.update(env)
+    try:
+        return subprocess.run(cmd, cwd=cwd, env=full_env, capture_output=True, text=True,
+                              timeout=timeout, check=False, input=input_text)
+    except subprocess.TimeoutExpired as err:
+        return subprocess.CompletedProcess(cmd, 124, err.stdout or "", f"timeout after {timeout}s")
+    except FileNotFoundError as err:
+        return subprocess.CompletedProcess(cmd, 127, "", str(err))
+
+
+def autumn() -> str | None:
+    """The `autumn` CLI, or None."""
+    return shutil.which("autumn")
+
+
+def wait_for(what: str, ok: Callable[[], bool], deadline: float = 60.0,
+             every: float = 0.25) -> bool:
+    """Poll `ok` until it holds or `deadline` seconds pass. Never a fixed sleep."""
+    end = time.monotonic() + deadline
+    while time.monotonic() < end:
+        try:
+            if ok():
+                return True
+        except Exception:  # noqa: BLE001 - a poll may fail while a process starts
+            pass
+        time.sleep(every)
+    return False
+
+
+def http(method: str, url_host: str, path: str, body: str | bytes | None = None,
+         headers: dict | None = None, timeout: float = 10) -> tuple[int, dict, bytes]:
+    """One HTTP/1.1 request to `host:port`. Returns status, headers, body."""
+    host, port = url_host.rsplit(":", 1)
+    conn = http.client.HTTPConnection(host, int(port), timeout=timeout)
+    try:
+        payload = body.encode() if isinstance(body, str) else body
+        hdrs = {"Connection": "close"}
+        if payload is not None:
+            hdrs["Content-Type"] = "application/json"
+        hdrs.update(headers or {})
+        conn.request(method, path, body=payload, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, data
+    except OSError as err:
+        return 0, {}, str(err).encode()
+    finally:
+        conn.close()
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTP over a Unix socket (a station has no TCP listener)."""
+
+    def __init__(self, path: str, timeout: float = 10):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self.unix_path)
+        self.sock = sock
+
+
+def unix_http(socket_path: str, method: str, path: str, body: str | None = None,
+              headers: dict | None = None) -> tuple[int, dict, bytes]:
+    """One HTTP request over a Unix socket."""
+    conn = UnixHTTPConnection(socket_path)
+    try:
+        hdrs = {"Connection": "close", "Host": "localhost"}
+        if body is not None:
+            hdrs["Content-Type"] = "application/json"
+        hdrs.update(headers or {})
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+    except OSError as err:
+        return 0, {}, str(err).encode()
+    finally:
+        conn.close()
+
+
+@dataclass
+class Basin:
+    """A running confluence and its stations."""
+
+    proc: subprocess.Popen
+    addr: str
+    run_dir: Path
+    log: Path
+
+    def get(self, path: str, **kw) -> tuple[int, dict, bytes]:
+        return http("GET", self.addr, path, **kw)
+
+    def post(self, path: str, body: str | None = None, **kw) -> tuple[int, dict, bytes]:
+        return http("POST", self.addr, path, body, **kw)
+
+    def report(self) -> dict:
+        status, _, body = self.get("/api/basin")
+        if status != 200:
+            raise RuntimeError(f"/api/basin answered {status}")
+        return json.loads(body)
+
+    def plan(self) -> dict[str, dict]:
+        _, _, body = self.get("/api/plan")
+        return {e["name"]: e for e in json.loads(body)}
+
+    def env_file(self, name: str) -> dict[str, str]:
+        """The variables the supervisor gave process `name`."""
+        out = {}
+        for line in (self.run_dir / "env" / f"{name}.env").read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                out[k] = v
+        return out
+
+    def stop(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+
+def build_binaries() -> None:
+    """Build both binaries once."""
+    out = run(["cargo", "build", "-q", "-p", "watershed-station", "-p", "watershed-confluence"],
+              cwd=ROOT, timeout=3600)
+    if out.returncode != 0:
+        raise RuntimeError(f"cargo build failed: {out.stderr[-2000:]}")
+
+
+def start_basin(work: Path) -> Basin:
+    """Start the confluence (which starts every station) and wait for it."""
+    port = free_port()
+    run_dir = work / "run"
+    log = work / "confluence.log"
+    env = dict(os.environ)
+    env.update({
+        "WATERSHED_RUN_DIR": str(run_dir),
+        "AUTUMN_SERVER__PORT": str(port),
+        "AUTUMN_SERVER__HOST": "127.0.0.1",
+        "WATERSHED_STATION_BIN": str(TARGET / "debug" / "watershed-station"),
+    })
+    proc = subprocess.Popen([str(TARGET / "debug" / "watershed-confluence")], env=env,
+                            stdout=log.open("w"), stderr=subprocess.STDOUT, cwd=work)
+    basin = Basin(proc, f"127.0.0.1:{port}", run_dir, log)
+    if not wait_for("the console", lambda: basin.get("/api/basin")[0] == 200, 90):
+        basin.stop()
+        raise RuntimeError(f"the confluence did not start; see {log}")
+    return basin
+
+
+@dataclass
+class Context:
+    """What a check gets."""
+
+    work: Path
+    basin: Basin | None = None
+    notes: dict = field(default_factory=dict)
+
+    def need_basin(self) -> Basin:
+        if self.basin is None:
+            raise RuntimeError("this check needs the basin")
+        return self.basin
+
+
+def scratch() -> Path:
+    """A fresh work directory under target/drill."""
+    base = TARGET / "drill"
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="work-", dir=base))
