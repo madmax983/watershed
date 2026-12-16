@@ -7,6 +7,7 @@ Entries 11, 20, 22, 23 and 24 are in act2_basin.py.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import signal
@@ -17,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 from .core import (SKIP, TARGET, autumn, cargo, check, clean_env, free_port, http, run,
-                   spawn, stop, unix_http, wait_for)
+                   unix_http, wait_for)
 
 REGISTRY = Path.home() / ".cargo" / "registry" / "src" / "index.crates.io-1949cf8c6b5b557f"
 AUTUMN_WEB_SRC = REGISTRY / "autumn-web-0.12.0"
@@ -241,6 +242,42 @@ def n0(ctx):
                   "run (doctor's n0 case above checks the config only)")
 
 
+def _traced(cmd: list[str], log: Path, env: dict[str, str], cwd: Path | None = None):
+    """Start `strace ... <program>` in its own process group.
+
+    Stopping strace alone detaches it and leaves the program running, so
+    `_stop_group` signals the whole group.
+    """
+    return subprocess.Popen(cmd, env=env, cwd=cwd, stdout=log.open("w"),
+                            stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def _stop_group(proc: subprocess.Popen, timeout: float = 20) -> None:
+    """SIGINT the process group of `proc` (strace and its program), then SIGKILL it."""
+    for sig in (signal.SIGINT, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=timeout)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    # strace may exit before its program: wait until the group is empty.
+    def gone() -> bool:
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+    if not wait_for("the traced group to exit", gone, timeout, 0.2):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 LOOPBACK = re.compile(r"^(127\.|::1$|::ffff:127\.|0\.0\.0\.0$|::$)")
 ADDR = re.compile(r'sin_addr=inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)"')
 FD = re.compile(r"<(UDP|TCP)v?6?:\[(.+?)->(.+?)\]>")
@@ -338,7 +375,7 @@ def r14(ctx):
                 "AUTUMN_IROH__SERVE_APP": "true",
                 "AUTUMN_IROH__ALLOWED_PEERS": f"{cli_id},{ids[other]}",
             })
-            procs.append(spawn(["strace", "-f", "-qq", "-yy", "-o", str(trace), "-e",
+            procs.append(_traced(["strace", "-f", "-qq", "-yy", "-o", str(trace), "-e",
                                 "trace=connect,sendto,sendmsg,sendmmsg", station],
                                work / f"{name}.log", env, cwd=work))
 
@@ -353,7 +390,7 @@ def r14(ctx):
         port = free_port()
         fwd_trace = work / "forward.trace"
         traces.append(fwd_trace)
-        procs.append(spawn(["strace", "-f", "-qq", "-yy", "-o", str(fwd_trace), "-e",
+        procs.append(_traced(["strace", "-f", "-qq", "-yy", "-o", str(fwd_trace), "-e",
                             "trace=connect,sendto,sendmsg,sendmmsg", autumn(), "iroh", "forward",
                             dial["alpha"], "--listen", f"127.0.0.1:{port}", "--iroh-key",
                             str(cli_key)], work / "forward.log", clean_env("AUTUMN_")))
@@ -362,7 +399,7 @@ def r14(ctx):
         _, _, who = http("GET", addr, "/whoami")
     finally:
         for p in reversed(procs):
-            stop(p, signal.SIGINT)
+            _stop_group(p)
     own = _own_addresses()
     report = {t.stem: _classify(t, own) for t in traces if t.exists()}
     leaks = {k: v[1] for k, v in report.items() if v[1]}
