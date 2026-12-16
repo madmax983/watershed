@@ -342,6 +342,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "autumn-sketch"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83dca74e59eb24a2aef9838d96b4172290aacbfa98949262982f01b36e2cac6d"
+
+[[package]]
 name = "autumn-ui"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1660,7 +1666,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3918,7 +3924,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4488,7 +4494,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -5835,6 +5841,7 @@ name = "watershed-confluence"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "autumn-sketch",
  "autumn-ui",
  "autumn-web",
  "base64 0.22.1",
@@ -5842,6 +5849,7 @@ dependencies = [
  "hex",
  "hmac",
  "http",
+ "maud",
  "nix 0.29.0",
  "proptest",
  "serde",
@@ -5916,8 +5924,10 @@ dependencies = [
 name = "watershed-station"
 version = "0.1.0"
 dependencies = [
+ "autumn-sketch",
  "autumn-web",
  "basin",
+ "hex",
  "proptest",
  "serde",
  "serde_json",

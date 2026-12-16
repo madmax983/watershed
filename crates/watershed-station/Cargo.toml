@@ -12,7 +12,9 @@ canary = []
 
 [dependencies]
 autumn-web.workspace = true
+autumn-sketch.workspace = true
 basin.workspace = true
+hex = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

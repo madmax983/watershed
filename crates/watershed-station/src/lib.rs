@@ -7,6 +7,7 @@
 pub mod api;
 pub mod core;
 pub mod settings;
+pub mod sketches;
 
 use autumn_web::app::AppBuilder;
 use autumn_web::prelude::*;
@@ -50,7 +51,9 @@ pub fn app(settings: Settings) -> AppBuilder {
             api::rain,
             api::basin,
             api::whoami,
-            api::dial
+            api::dial,
+            sketches::sketches,
+            sketches::record_readings
         ])
         .state_initializer(move |state| {
             state.insert_extension(core);

@@ -156,6 +156,7 @@ pub async fn report_flow(
         .inflow(report.from, report.discharge_lps, now_ms())
         .ok_or_else(not_a_station)?;
     count_reading(&state);
+    crate::sketches::record_level(&state, &level);
     send_downstream(&state);
     Ok(Json(level))
 }
@@ -177,6 +178,7 @@ pub async fn rain(
         .rain(rain.mm, now_ms())
         .ok_or_else(not_a_station)?;
     count_reading(&state);
+    crate::sketches::record_level(&state, &level);
     send_downstream(&state);
     Ok(Json(level))
 }

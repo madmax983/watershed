@@ -9,6 +9,7 @@ pub mod edge;
 pub mod gauges;
 pub mod overlay;
 pub mod plan;
+pub mod river_sketches;
 pub mod supervisor;
 
 use std::sync::Arc;
@@ -77,7 +78,10 @@ pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
             console::console_rain,
             console::api_basin,
             console::api_dial,
-            console::api_plan
+            console::api_plan,
+            river_sketches::api_sketches,
+            river_sketches::api_sketch_readings,
+            river_sketches::console_sketches
         ])
         .state_initializer(move |state| state.insert_extension(console))
         .on_startup(|state| async move {
