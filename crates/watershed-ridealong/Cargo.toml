@@ -1,0 +1,45 @@
+[package]
+name = "watershed-ridealong"
+description = "Operations ride-alongs: devtools, the Ledger EQP gate, HTTP/3, post-quantum TLS, the SNS skip, TenantId and a zero-route app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Unit-test harnesses of the lib and the bin hold no tests. Each one would
+# link a full debug binary (about 1 GB) into the shared target directory.
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "gauge-house"
+path = "src/bin/gauge-house.rs"
+test = false
+
+[dependencies]
+autumn-web.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+autumn-web = { workspace = true, features = ["test-support"] }
+autumn-devtools-core.workspace = true
+tempfile.workspace = true
+quinn.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+bytes.workspace = true
+http = "1"
+base64 = "0.22"
+diesel = { version = "2.4", default-features = false, features = ["sqlite"] }
+diesel-async = { version = "0.10", default-features = false, features = ["deadpool"] }
+
+[lints]
+workspace = true

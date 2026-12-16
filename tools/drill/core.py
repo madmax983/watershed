@@ -244,3 +244,57 @@ def scratch() -> Path:
     base = TARGET / "drill"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="work-", dir=base))
+
+
+@dataclass
+class CargoTestRun:
+    """The outcome of one `cargo test -p <package> --test <test>` run."""
+
+    returncode: int
+    passed: set[str]
+    failed: set[str]
+    output: str
+
+    def require(self, names: list[str], entries: str) -> tuple[bool, str]:
+        """Pass when every test in `names` passed. `entries` names the
+        changelog entries or invariants the tests cover."""
+        missing = [n for n in names if n not in self.passed]
+        if self.returncode != 0 or missing:
+            tail = self.output[-3000:]
+            return False, f"{entries}: missing or failed {missing}; exit {self.returncode}\n{tail}"
+        return True, f"{entries}: {len(names)} named tests passed ({', '.join(names)})"
+
+
+def cargo_test(ctx: "Context", package: str, test: str, timeout: float = 3600) -> CargoTestRun:
+    """Run one integration test target once per drill and parse each
+    `test <name> ... ok|FAILED` line. Later calls reuse the result."""
+    key = f"cargo_test:{package}:{test}"
+    if key not in ctx.notes:
+        out = run(["cargo", "test", "-p", package, "--test", test, "--", "--test-threads=4"],
+                  cwd=ROOT, timeout=timeout)
+        text = out.stdout + out.stderr
+        passed, failed = set(), set()
+        for line in text.splitlines():
+            parts = line.strip().split(" ... ")
+            if len(parts) == 2 and parts[0].startswith("test "):
+                name = parts[0][len("test "):].strip()
+                (passed if parts[1].strip() == "ok" else failed).add(name)
+        ctx.notes[key] = CargoTestRun(out.returncode, passed, failed, text)
+    return ctx.notes[key]
+
+
+def cargo_bin(package: str, binary: str) -> Path:
+    """Build the binaries of a package as its tests build them, and return
+    the path of one. The test build shares its artefacts with `cargo test`,
+    so the drill links no extra copy into the shared target directory."""
+    out = run(["cargo", "test", "-q", "-p", package, "--no-run"], cwd=ROOT, timeout=3600)
+    if out.returncode != 0:
+        raise RuntimeError(f"cargo build {package}/{binary} failed: {out.stderr[-2000:]}")
+    return TARGET / "debug" / binary
+
+
+def clean_env(extra: dict | None = None) -> dict:
+    """The process environment without any `AUTUMN_` variable, plus `extra`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AUTUMN_")}
+    env.update(extra or {})
+    return env

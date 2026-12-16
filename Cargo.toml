@@ -5,6 +5,8 @@ members = [
     "crates/watershed-ui",
     "crates/watershed-station",
     "crates/watershed-confluence",
+    "crates/watershed-gauge-reader",
+    "crates/watershed-ridealong",
 ]
 
 [workspace.package]
@@ -43,6 +45,12 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 nix = { version = "0.29", features = ["signal"] }
 tempfile = "3"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs", "log"] }
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+bytes = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
