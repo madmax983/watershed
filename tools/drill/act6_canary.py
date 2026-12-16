@@ -101,6 +101,7 @@ def _start(name: str, binary: Path, work: Path, extra: dict | None = None) -> St
     env = clean_env({
         "WATERSHED_ROLE": "station",
         "WATERSHED_SLUG": "upper-ford",
+        "WATERSHED_PARENT_PID": str(os.getpid()),
         "AUTUMN_LOG__FORMAT": "Json",
         "AUTUMN_SERVER__UNIX_SOCKET": sock,
         **(extra or {}),

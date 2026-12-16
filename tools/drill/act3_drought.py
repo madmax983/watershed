@@ -142,12 +142,19 @@ def flood_is_pending_then_covered(ctx):
         return False, f"the store did not open: {_ledger(basin).get('detail')}"
     before = set(_ledger(basin).get("readings", {}))
     seen_pending: set[str] = set()
-    status, _, _ = basin.post("/console/flood")
-    if status != 200:
-        return False, f"/console/flood answered {status}"
-    # Read the station straight away: the console polls only every 500 ms.
-    report = _station_coverage(basin, STATION)
-    seen_pending |= {r["id"] for r in report["readings"] if r["coverage"] == "pending"}
+    # A ship tick can pass a flood before the first read. Read the station
+    # straight away and often; flood again, at most three times, until one
+    # reading is seen pending. tests/store.rs proves the order without a race.
+    for _ in range(3):
+        status, _, _ = basin.post("/console/flood")
+        if status != 200:
+            return False, f"/console/flood answered {status}"
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and not seen_pending:
+            report = _station_coverage(basin, STATION)
+            seen_pending |= {r["id"] for r in report["readings"] if r["coverage"] == "pending"}
+        if seen_pending:
+            break
 
     def covered():
         led = _ledger(basin)
@@ -193,6 +200,16 @@ def takeover(ctx):
         return False, "the first flood was not covered"
     covered = _ever_covered(_ledger(basin))
     hydro_before = _station_coverage(basin, STATION)["hydro_rows"]
+    counted_at_ns = time.time_ns()
+
+    def hydro_shipped():
+        bound = _station_coverage(basin, STATION).get("hydro_bound")
+        return bool(bound) and bound["through_ns"] >= counted_at_ns
+
+    # I-7 is about shipped rows. Log mode ships on its own timer (F-33), so
+    # wait until the hydro bound passes the moment of the count.
+    if not wait_for("the hydro rows to ship", hydro_shipped, 60):
+        return False, f"the hydro bound did not pass the count of {hydro_before} rows"
     epoch_before = _ledger(basin).get("epoch")
     basin.post("/console/flood")
     status, _, page = basin.post(f"/console/stations/{STATION}/takeover")
@@ -332,7 +349,10 @@ def model_tests(ctx):
     return out.returncode == 0, _tail(out)
 
 
-@check("act3", "verus_model_is_not_run")
+@check("act3", "coverage_model_verifies")
 def verus(ctx):
-    """V-3 (verus/src/coverage.rs) is the spec. The drill does not build or run Verus."""
-    return SKIP, "the brief forbids building or running Verus; the proptest binds the model instead"
+    """V-3 (verus/src/coverage.rs) verifies when Verus is on PATH. CI runs it."""
+    if shutil.which("verus") is None:
+        return SKIP, "verus is not on PATH; the CI job 'Verus models V-1 to V-3' runs it"
+    out = run([str(ROOT / "tools" / "verus.sh")], cwd=ROOT, timeout=1800)
+    return out.returncode == 0, (out.stdout + out.stderr)[-400:]
