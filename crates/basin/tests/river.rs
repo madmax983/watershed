@@ -144,3 +144,11 @@ proptest! {
         prop_assert!(rule.stage_cm(a) <= rule.stage_cm(a.saturating_add(extra)));
     }
 }
+
+/// The fixed river is built with no runtime check. `River::new` on its
+/// stations gives the same river: the same order and the same mouth.
+#[test]
+fn the_fixed_river_is_what_new_makes_of_it() {
+    let river = River::watershed();
+    assert_eq!(River::new(river.stations().to_vec()), Ok(river));
+}

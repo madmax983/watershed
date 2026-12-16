@@ -13,7 +13,7 @@ use autumn_web::prelude::*;
 use basin::ids::StationSlug;
 use serde::{Deserialize, Serialize};
 
-use crate::core::StationCore;
+use crate::core::{Change, StationCore};
 use crate::fleets::Storage;
 use crate::store::{NewReading, ReadingStore, StoredReading};
 
@@ -137,6 +137,36 @@ async fn keep(store: Option<&ReadingStore>, level: &Level) -> AutumnResult<()> {
     Ok(())
 }
 
+/// Take one reading: commit it, then show it, count it and send it on.
+///
+/// The level changes only once the fleets hold the reading, so a failed
+/// commit changes nothing. The work runs in its own task: a dropped
+/// request cannot stop it between the commit and the change.
+///
+/// # Errors
+///
+/// 404 if this process is not a station; 503 if the commit fails.
+async fn take_reading(state: &AppState, change: Change) -> AutumnResult<Level> {
+    let store = ready_store(state)?;
+    let core = core(state)?;
+    let state = state.clone();
+    let at_ms = now_ms();
+    let task = tokio::spawn(async move {
+        let level = core
+            .record(change, at_ms, |level| async move {
+                keep(store.as_deref(), &level).await
+            })
+            .await?
+            .ok_or_else(not_a_station)?;
+        count_reading(&state);
+        crate::sketches::record_level(&state, &level);
+        send_downstream(&state);
+        Ok(level)
+    });
+    task.await
+        .map_err(|e| AutumnError::internal_server_error_msg(format!("the reading stopped: {e}")))?
+}
+
 wire_client! { name = DownstreamClient, endpoints = [report_flow_endpoint] }
 
 /// Send this station's discharge to the next station downstream.
@@ -193,15 +223,11 @@ pub async fn report_flow(
     State(state): State<AppState>,
     Json(report): Json<FlowReport>,
 ) -> AutumnResult<Json<Level>> {
-    let store = ready_store(&state)?;
-    let level = core(&state)?
-        .inflow(report.from, report.discharge_lps, now_ms())
-        .ok_or_else(not_a_station)?;
-    keep(store.as_deref(), &level).await?;
-    count_reading(&state);
-    crate::sketches::record_level(&state, &level);
-    send_downstream(&state);
-    Ok(Json(level))
+    let change = Change::Inflow {
+        from: report.from,
+        discharge_lps: report.discharge_lps,
+    };
+    take_reading(&state, change).await.map(Json)
 }
 
 /// Set the rain on this station, commit a reading, and pass the new
@@ -217,15 +243,9 @@ pub async fn rain(
     State(state): State<AppState>,
     Json(rain): Json<Rain>,
 ) -> AutumnResult<Json<Level>> {
-    let store = ready_store(&state)?;
-    let level = core(&state)?
-        .rain(rain.mm, now_ms())
-        .ok_or_else(not_a_station)?;
-    keep(store.as_deref(), &level).await?;
-    count_reading(&state);
-    crate::sketches::record_level(&state, &level);
-    send_downstream(&state);
-    Ok(Json(level))
+    take_reading(&state, Change::Rain { mm: rain.mm })
+        .await
+        .map(Json)
 }
 
 /// This member's view of the cluster and of the basin total.
@@ -432,13 +452,18 @@ pub async fn coverage(State(state): State<AppState>) -> AutumnResult<Json<Covera
     };
     let unavailable =
         |e: crate::store::StoreError| AutumnError::service_unavailable_msg(e.to_string());
-    // Read the bound before the rows: a row read later is never judged by
-    // an older bound than its own commit.
-    let bound = store.bound().and_then(BoundView::of);
-    let hydro_bound = store.hydro_bound().and_then(BoundView::of);
     let all = store.readings().await.map_err(unavailable)?;
     let hydro_rows = store.samples().await.map_err(unavailable)?.len();
     let skip = all.len().saturating_sub(COVERAGE_LIMIT as usize);
+    // Each row is judged by the bound at the time of its judgement. Read
+    // the reported bounds after that: a bound only grows, so the report
+    // never shows a row as covered past its own bound.
+    let readings = all[skip..]
+        .iter()
+        .map(|r| reading_coverage(&store, r))
+        .collect();
+    let bound = store.bound().and_then(BoundView::of);
+    let hydro_bound = store.hydro_bound().and_then(BoundView::of);
     Ok(Json(CoverageReport {
         station,
         ready: true,
@@ -447,9 +472,6 @@ pub async fn coverage(State(state): State<AppState>) -> AutumnResult<Json<Covera
         hydro_rows: u64::try_from(hydro_rows).unwrap_or(u64::MAX),
         bound,
         hydro_bound,
-        readings: all[skip..]
-            .iter()
-            .map(|r| reading_coverage(&store, r))
-            .collect(),
+        readings,
     }))
 }

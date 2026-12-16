@@ -16,7 +16,7 @@ use autumn_web::db::fleet::{
     FleetEngine, FleetError, LogBase, LogPosition, LogRead, LogRecord, ShipMode,
 };
 use autumn_web::db::fleet_lake::{LakeError, LakeFormat, LakeMember, LakeSink};
-use autumn_web::fleet_layout::{FleetDbKey, FleetName};
+use autumn_web::fleet_layout::{FleetDbKey, FleetLayoutError, FleetName};
 use autumn_web::lock::FencingToken;
 
 use crate::reading::{ReadingError, Sample};
@@ -34,10 +34,14 @@ pub const LOG_EVERY: Duration = Duration::from_secs(1);
 pub const BASE_EVERY: Duration = Duration::from_mins(1);
 
 /// The name `hydro` as a fleet name.
-#[must_use]
-pub fn hydro_name() -> FleetName {
-    // `hydro` meets every rule of `FleetName::parse`; a test pins it.
-    FleetName::parse(HYDRO).unwrap_or_else(|_| unreachable!("hydro is a valid fleet name"))
+///
+/// # Errors
+///
+/// A [`FleetLayoutError`] if Autumn refuses the name. A test pins that
+/// 0.12.0 accepts it; the boot stops with an error, not a panic, if a
+/// later rule refuses it.
+pub fn hydro_name() -> Result<FleetName, FleetLayoutError> {
+    FleetName::parse(HYDRO)
 }
 
 /// The hydro fleet config: the default fleet's section with its own root

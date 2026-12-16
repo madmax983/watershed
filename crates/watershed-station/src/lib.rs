@@ -4,6 +4,9 @@
 //! iroh endpoint id only. It joins the basin cluster on the iroh transport
 //! and sends its discharge downstream with a wire client.
 
+// No panic in production code: a fault is a typed error.
+#![warn(clippy::unreachable, clippy::panic)]
+
 pub mod api;
 pub mod canary;
 pub mod core;

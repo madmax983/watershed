@@ -39,7 +39,7 @@ fn two_fleets() -> Two {
         HydroEngine::default(),
     )
     .expect("the hydro fleet builds")
-    .named(hydro_name())
+    .named(hydro_name().expect("hydro is a fleet name"))
     .expect("name");
     Two {
         state,
@@ -55,16 +55,26 @@ async fn named_fleets_are_found_by_name() {
     let t = two_fleets();
     fleet::insert_fleet(&t.state, t.readings.clone()).expect("insert the default fleet");
     fleet::insert_fleet(&t.state, t.hydro.clone()).expect("insert the hydro fleet");
-    assert_eq!(fleet::fleet_names::<HydroEngine>(&t.state), [hydro_name()]);
+    assert_eq!(
+        fleet::fleet_names::<HydroEngine>(&t.state),
+        [hydro_name().expect("hydro is a fleet name")]
+    );
     assert!(
         fleet::fleet_names::<SqliteEngine>(&t.state).is_empty(),
         "the default has no name"
     );
-    assert!(fleet::fleet_named::<HydroEngine>(&t.state, &hydro_name()).is_some());
+    assert!(
+        fleet::fleet_named::<HydroEngine>(&t.state, &hydro_name().expect("hydro is a fleet name"))
+            .is_some()
+    );
     assert!(fleet::fleet_of::<SqliteEngine>(&t.state).is_some());
-    let lease = fleet::resolve_key_named::<HydroEngine>(&t.state, &hydro_name(), "alder")
-        .await
-        .expect("a lease on the hydro database of alder");
+    let lease = fleet::resolve_key_named::<HydroEngine>(
+        &t.state,
+        &hydro_name().expect("hydro is a fleet name"),
+        "alder",
+    )
+    .await
+    .expect("a lease on the hydro database of alder");
     assert_eq!(lease.key().name(), "tenant:alder");
     drop(lease);
     t.hydro.close_all().await;

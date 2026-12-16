@@ -144,8 +144,8 @@ pub async fn start(
     let readings = fleet::fleet_of::<SqliteEngine>(state).ok_or(BootError::NoDefaultFleet)?;
     let root = hydro_root_for(readings.root(), hydro_root);
     let hydro_section = hydro_config(&config, &root);
-    let hydro =
-        DatabaseFleet::with_engine(&hydro_section, HydroEngine::default())?.named(hydro_name())?;
+    let name = hydro_name().map_err(FleetError::from)?;
+    let hydro = DatabaseFleet::with_engine(&hydro_section, HydroEngine::default())?.named(name)?;
     let stop = CancellationToken::new();
     let ownership = match &config.ownership {
         Some(ownership) => {
