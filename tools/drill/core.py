@@ -293,28 +293,45 @@ def cargo_bin(package: str, binary: str) -> Path:
     return TARGET / "debug" / binary
 
 
-def clean_env(extra: dict | None = None) -> dict:
-    """The process environment without any `AUTUMN_` variable, plus `extra`."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AUTUMN_")}
-    env.update(extra or {})
+def clean_env(*args: str | dict) -> dict[str, str]:
+    """The process env without some variables.
+
+    A string argument is a prefix to drop; with no prefix, `AUTUMN_` is
+    dropped. A dict argument adds variables after the drop.
+    """
+    prefixes = tuple(a for a in args if isinstance(a, str)) or ("AUTUMN_",)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
+    for extra in (a for a in args if isinstance(a, dict)):
+        env.update(extra)
     return env
 
-def spawn(cmd: list[str], log: Path, env: dict | None = None,
+
+def cargo(args: list[str], timeout: float = 3600, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """Run cargo in the workspace with the shared target dir."""
+    return run(["cargo", *args], cwd=cwd or ROOT, env={"CARGO_TARGET_DIR": str(TARGET)},
+               timeout=timeout)
+
+
+def spawn(cmd: list[str], log: Path, env: dict[str, str] | None = None,
           cwd: Path | None = None) -> subprocess.Popen:
-    """Start a long-running process. Its stdout and stderr go to `log`."""
-    full_env = dict(os.environ)
-    if env:
-        full_env.update(env)
+    """Start a long-running process with its output in `log`.
+
+    `env` is the whole environment. Build it with `clean_env`.
+    """
     with log.open("w") as out:
-        return subprocess.Popen(cmd, env=full_env, cwd=cwd, stdout=out, stderr=subprocess.STDOUT)
+        return subprocess.Popen(cmd, env=env if env is not None else dict(os.environ),
+                                stdout=out, stderr=subprocess.STDOUT, cwd=cwd)
 
 
-def stop(proc: subprocess.Popen) -> None:
-    """Stop a process that the drill started: SIGTERM, then SIGKILL after 20 s."""
+def stop(proc: subprocess.Popen, sig: int | None = None, timeout: float = 20) -> None:
+    """Stop a process this drill started: `sig` (default SIGTERM), then kill."""
     if proc.poll() is None:
-        proc.terminate()
+        if sig is None:
+            proc.terminate()
+        else:
+            proc.send_signal(sig)
         try:
-            proc.wait(timeout=20)
+            proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
@@ -328,3 +345,14 @@ def access_log(log: Path) -> list[tuple[str, str, int, str]]:
         if len(parts) >= 5 and parts[2].isdigit() and parts[-1].endswith("ms"):
             lines.append((parts[0], parts[1], int(parts[2]), " ".join(parts[3:-1])))
     return lines
+
+
+def port_is_free(port: int) -> bool:
+    """True when nothing listens on loopback `port`."""
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True

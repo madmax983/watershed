@@ -5889,6 +5889,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "watershed-headwaters"
+version = "0.1.0"
+dependencies = [
+ "autumn-ui",
+ "autumn-web",
+ "basin",
+ "maud",
+ "serde_json",
+ "tokio",
+ "watershed-ui",
+]
+
+[[package]]
 name = "watershed-ridealong"
 version = "0.1.0"
 dependencies = [

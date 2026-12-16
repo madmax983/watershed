@@ -8,6 +8,7 @@ members = [
     "crates/watershed-gauge-reader",
     "crates/watershed-ridealong",
     "crates/watershed-estuary",
+    "crates/watershed-headwaters",
 ]
 
 [workspace.package]
@@ -38,6 +39,7 @@ autumn-web = { version = "=0.12.0", default-features = false, features = [
     "edge",
     "http3",
     "inbound-ses",
+    "htmx",
 ] }
 autumn-edge = { version = "=0.12.0", features = ["ui"] }
 autumn-sketch = "=0.12.0"

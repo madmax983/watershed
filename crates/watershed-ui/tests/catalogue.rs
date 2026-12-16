@@ -2,7 +2,11 @@
 //! the deliberate failure.
 #![allow(clippy::expect_used, reason = "test helpers")]
 
-use autumn_ui::check::{self, Problem};
+#[path = "fixtures/seeded.rs"]
+mod seeded;
+mod support;
+
+use autumn_ui::check::{self, Problem, Source};
 use autumn_ui::fixture::{Catalogue, Fixture};
 use autumn_ui::{AssetUrls, Unhashed};
 use maud::html;
@@ -80,4 +84,128 @@ fn every_linked_asset_is_served() {
         assert!(asset(path).is_some(), "{path} not served");
     }
     assert!(asset("/static/nothing.css").is_none());
+}
+
+/// Entry 49: `check::catalogue` reads the files from the static dir, as the
+/// preview serves them.
+#[test]
+fn the_catalogue_passes_the_check_with_the_static_dir() {
+    if let Err(problems) = check::catalogue(&catalogue(), support::static_dir()) {
+        panic!("{}", check::report(&problems));
+    }
+}
+
+/// The static dir holds the tokens that `asset` serves, byte for byte.
+#[test]
+fn the_static_tokens_file_matches_the_served_tokens() {
+    let path = support::static_dir().join("css/autumn-tokens.css");
+    let on_disk = std::fs::read(&path).expect("tokens file");
+    assert_eq!(
+        Some(on_disk.as_slice()),
+        asset(watershed_ui::TOKENS_CSS_PATH)
+    );
+    let css = support::static_dir().join("css/watershed.css");
+    assert_eq!(
+        Some(std::fs::read(css).expect("css").as_slice()),
+        asset(watershed_ui::WATERSHED_CSS_PATH)
+    );
+}
+
+fn seeded_problems(id: &'static str, render: fn(&dyn AssetUrls) -> maud::Markup) -> Vec<Problem> {
+    check::catalogue(&seeded::with(id, render), support::static_dir()).expect_err("seeded fault")
+}
+
+/// The Act 1 failure through `check::catalogue`: one problem, on the seeded
+/// fixture only.
+#[test]
+fn the_seeded_undrawn_gauge_is_the_only_problem() {
+    let problems = seeded_problems("gauge-undrawn", seeded::undrawn_gauge);
+    assert_eq!(
+        problems,
+        vec![Problem::UnstyledClass(
+            Source::Fixture("gauge-undrawn".into()),
+            seeded::UNDRAWN_CLASS.into()
+        )],
+        "{}",
+        check::report(&problems)
+    );
+}
+
+#[test]
+fn an_inline_style_fails_the_check() {
+    let problems = seeded_problems("styled-reading", seeded::styled_reading);
+    assert!(
+        problems.contains(&Problem::InlineStyle(Source::Fixture(
+            "styled-reading".into()
+        ))),
+        "{}",
+        check::report(&problems)
+    );
+}
+
+#[test]
+fn an_unanswered_control_fails_the_check() {
+    let problems = seeded_problems("flood-control", seeded::unanswered_control);
+    assert!(
+        problems.iter().any(|p| matches!(
+            p,
+            Problem::Unanswered(Source::Fixture(id), _, url) if id == "flood-control" && url == "/console/flood"
+        )),
+        "{}",
+        check::report(&problems)
+    );
+}
+
+#[test]
+fn a_missing_static_file_fails_the_check() {
+    let problems = seeded_problems("missing-sheet", seeded::missing_sheet);
+    assert!(
+        problems.iter().any(|p| matches!(
+            p,
+            Problem::MissingFile(_, url) if url == "/static/css/missing.css"
+        )),
+        "{}",
+        check::report(&problems)
+    );
+}
+
+/// Boundary: with an empty static dir, the linked Watershed sheets are
+/// missing files.
+#[test]
+fn an_empty_static_dir_gives_missing_files() {
+    let empty = std::env::temp_dir().join(format!("ws-ui-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).expect("dir");
+    let problems = check::catalogue(&catalogue(), &empty).expect_err("no sheets");
+    for path in [
+        watershed_ui::TOKENS_CSS_PATH,
+        watershed_ui::WATERSHED_CSS_PATH,
+    ] {
+        assert!(
+            problems
+                .iter()
+                .any(|p| matches!(p, Problem::MissingFile(_, url) if url == path)),
+            "{path}: {}",
+            check::report(&problems)
+        );
+    }
+}
+
+/// Entry 46: the shell's stylesheets, read back from the catalogue and the
+/// document.
+#[test]
+fn the_shell_lists_its_stylesheets() {
+    let want = vec![
+        watershed_ui::TOKENS_CSS_PATH,
+        watershed_ui::WATERSHED_CSS_PATH,
+    ];
+    assert_eq!(catalogue().shell_stylesheets(), want);
+    assert_eq!(shell("t", html! {}).stylesheets(), want.as_slice());
+    let page = watershed_ui::components::station_document(None, false);
+    assert_eq!(page.stylesheets(), want.as_slice());
+}
+
+/// Boundary: a catalogue with no shell links no stylesheet.
+#[test]
+fn a_catalogue_with_no_shell_has_no_stylesheets() {
+    assert!(Catalogue::new().shell_stylesheets().is_empty());
 }

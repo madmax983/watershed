@@ -13,6 +13,7 @@ The worker's origin is a closed port, so a 200 can only come from the edge.
 from __future__ import annotations
 
 import atexit
+import os
 import hashlib
 import hmac
 import json
@@ -46,7 +47,7 @@ atexit.register(_stop_all)
 
 
 def _start(cmd: list[str], log: Path, env: dict | None = None, cwd: Path | None = None):
-    proc = spawn(cmd, log, env=env, cwd=cwd)
+    proc = spawn(cmd, log, env={**os.environ, **(env or {})}, cwd=cwd)
     _STARTED.append(proc)
     return proc
 
