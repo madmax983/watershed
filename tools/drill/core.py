@@ -244,3 +244,46 @@ def scratch() -> Path:
     base = TARGET / "drill"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="work-", dir=base))
+
+
+def clean_env(*prefixes: str) -> dict[str, str]:
+    """The process env without variables that start with any of `prefixes`."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
+
+
+def cargo(args: list[str], timeout: float = 3600, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """Run cargo in the workspace with the shared target dir."""
+    return run(["cargo", *args], cwd=cwd or ROOT, env={"CARGO_TARGET_DIR": str(TARGET)},
+               timeout=timeout)
+
+
+def spawn(cmd: list[str], log: Path, env: dict[str, str] | None = None,
+          cwd: Path | None = None) -> subprocess.Popen:
+    """Start a process with its output in `log`. `env` is the whole env."""
+    return subprocess.Popen(cmd, env=env if env is not None else dict(os.environ),
+                            stdout=log.open("w"), stderr=subprocess.STDOUT, cwd=cwd)
+
+
+def stop(proc: subprocess.Popen, sig: int | None = None, timeout: float = 20) -> None:
+    """Stop a process this drill started: `sig` (default SIGTERM), then kill."""
+    if proc.poll() is None:
+        if sig is None:
+            proc.terminate()
+        else:
+            proc.send_signal(sig)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def port_is_free(port: int) -> bool:
+    """True when nothing listens on loopback `port`."""
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True

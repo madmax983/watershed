@@ -5,6 +5,7 @@ members = [
     "crates/watershed-ui",
     "crates/watershed-station",
     "crates/watershed-confluence",
+    "crates/watershed-headwaters",
 ]
 
 [workspace.package]

@@ -1,0 +1,15 @@
+# Watershed headwaters (Act 1). Autumn reads this file at boot, and
+# `autumn dev` reads the [dev] table.
+
+[server]
+host = "127.0.0.1"
+port = 3000
+
+# `autumn dev --ui` previews the watershed-ui catalogue with its mocks.
+[dev]
+ui_package = "watershed-ui"
+ui_addr = "127.0.0.1:7879"
+
+# `/_stories` shows the catalogue fixtures in the dev profile.
+[profile.dev.stories]
+enabled = true
