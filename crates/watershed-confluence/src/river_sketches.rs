@@ -70,8 +70,14 @@ fn client(state: &AppState, plan: &Plan, member: &Member) -> SketchClient {
     SketchClient::new(plan.iroh_url(member), Client::from_state(state))
 }
 
-/// Read every station and build the report. A station that does not
-/// answer in time is listed as missing.
+/// The process that serves `station` now: the standby after a takeover.
+fn serving<'p>(plan: &'p Plan, console: &Console, station: &'p Member) -> &'p Member {
+    plan.member(&console.supervisor.served_by(&station.name))
+        .unwrap_or(station)
+}
+
+/// Read every station, through the process that serves it, and build the
+/// report. A station that does not answer in time is listed as missing.
 ///
 /// # Errors
 ///
@@ -81,11 +87,12 @@ pub async fn collect(state: &AppState) -> AutumnResult<RiverReport> {
     let console = console(state)?;
     let plan = console.supervisor.plan().clone();
     let mut tasks = tokio::task::JoinSet::new();
-    for member in plan.stations().cloned() {
-        let station = client(state, &plan, &member);
+    for member in plan.stations() {
+        let station = client(state, &plan, serving(&plan, &console, member));
+        let name = member.name.clone();
         tasks.spawn(async move {
             let snap = tokio::time::timeout(SKETCH_TIMEOUT, read_sketches(station)).await;
-            (member.name, snap.ok().and_then(Result::ok))
+            (name, snap.ok().and_then(Result::ok))
         });
     }
     let (mut snaps, mut missing) = (Vec::new(), Vec::new());
@@ -127,7 +134,8 @@ pub struct StationBatch {
     pub readings: Vec<Reading>,
 }
 
-/// Send a logger batch to one station and return its receipt.
+/// Send a logger batch to one station, through the process that serves
+/// it, and return its receipt.
 ///
 /// # Errors
 ///
@@ -145,7 +153,7 @@ pub async fn api_sketch_readings(
         .stations()
         .find(|m| m.name == batch.station)
         .ok_or_else(|| AutumnError::not_found_msg(format!("no station named {}", batch.station)))?;
-    let station = client(&state, &plan, member);
+    let station = client(&state, &plan, serving(&plan, &console, member));
     let receipt = tokio::time::timeout(SKETCH_TIMEOUT, send_readings(station, batch.readings))
         .await
         .map_err(|_| AutumnError::service_unavailable_msg("the station did not answer"))??;

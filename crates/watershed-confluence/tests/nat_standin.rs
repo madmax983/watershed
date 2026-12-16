@@ -1,9 +1,11 @@
 //! Act 2, first failure: the NAT stand-in.
 //!
-//! On the TCP transport, a station that advertises an address nothing can
-//! dial stays at a one-member view: it sends pushes but hears none. On the
-//! iroh transport, the same two stations with the same seeding share one
-//! view, because pushes come back on the connection the hidden node opened.
+//! The hidden station advertises an address that nothing listens on, on
+//! both transports. On TCP, it stays at a one-member view: it sends pushes
+//! but hears none. On iroh, the same two stations with the same seeding
+//! share one view, because pushes come back on the connection the hidden
+//! node opened. The open node never seeds the hidden one, so the only
+//! address it has for a dial is the dead one.
 
 #![allow(clippy::expect_used, reason = "tests")]
 
@@ -11,10 +13,13 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Station, eventually, port};
+use common::{Station, eventually, holds_for, port, udp_port};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
 const DEADLINE: Duration = Duration::from_secs(45);
+/// How long a negative claim must hold: twelve push intervals and two
+/// suspicion timeouts.
+const WINDOW: Duration = Duration::from_secs(3);
 
 fn members(s: &Station) -> usize {
     s.basin()
@@ -83,12 +88,10 @@ fn on_tcp_an_undialable_station_stays_alone() {
         total(&open) == 2
     });
     // The hidden station keeps sending, but nothing comes back.
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(members(&hidden), 1, "the hidden station sees only itself");
-    assert_eq!(
-        total(&hidden),
-        1,
-        "the hidden station misses open's reading"
+    holds_for(
+        "the hidden station alone, missing open's reading",
+        WINDOW,
+        || members(&hidden) == 1 && total(&hidden) == 1,
     );
 }
 
@@ -104,7 +107,7 @@ fn on_iroh_the_same_station_sees_everything() {
             .to_string()
     };
     let (open_id, hidden_id) = (id("open"), id("hidden"));
-    let (open_port, hidden_port) = (port(), port());
+    let (open_port, hidden_port, nobody) = (udp_port(), udp_port(), udp_port());
     let iroh = |name: &str, port: u16| {
         vec![
             ("AUTUMN_IROH__ENABLED", "true".to_owned()),
@@ -122,6 +125,11 @@ fn on_iroh_the_same_station_sees_everything() {
     let mut hidden = common_vars("hidden", "birch", "iroh");
     hidden.extend(iroh("hidden", hidden_port));
     hidden.push(("AUTUMN_IROH__ALLOWED_PEERS", open_id.clone()));
+    // Nothing listens on `nobody`: the same stand-in for NAT as on TCP.
+    hidden.push((
+        "AUTUMN_CLUSTER__ADVERTISE_ADDR",
+        format!("127.0.0.1:{nobody}"),
+    ));
     hidden.push((
         "AUTUMN_CLUSTER__SEED_PEERS",
         format!("{open_id}@127.0.0.1:{open_port}"),
