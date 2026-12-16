@@ -140,12 +140,15 @@ def release_check() -> list[str]:
         )
         if strict.returncode != 1:
             problems.append(f"callee-first check: exit {strict.returncode}, want 1")
+    # Act 5 adds station routes that the confluence calls, so the station
+    # deploys first. Without the order the check exits 3, which is correct.
     same = subprocess.run(
-        ["autumn", "contracts", "check", "--against", "contracts/release-1.json"],
+        ["autumn", "contracts", "check", "--against", "contracts/release-1.json",
+         "--order", "callee-first"],
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
     if same.returncode != 0:
-        problems.append(f"unbroken tree against release 1: exit {same.returncode}, want 0")
+        problems.append(f"unbroken tree against release 1 (callee first): exit {same.returncode}, want 0")
     return problems
 
 

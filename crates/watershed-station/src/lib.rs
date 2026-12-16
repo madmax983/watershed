@@ -10,6 +10,7 @@ pub mod fleets;
 pub mod hydro;
 pub mod reading;
 pub mod settings;
+pub mod sketches;
 pub mod store;
 
 use autumn_web::app::AppBuilder;
@@ -60,7 +61,9 @@ pub fn app(settings: Settings) -> AppBuilder {
             api::basin,
             api::whoami,
             api::dial,
-            api::coverage
+            api::coverage,
+            sketches::sketches,
+            sketches::record_readings
         ])
         .state_initializer(move |state| {
             state.insert_extension(core);

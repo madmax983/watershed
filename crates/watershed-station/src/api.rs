@@ -199,6 +199,7 @@ pub async fn report_flow(
         .ok_or_else(not_a_station)?;
     keep(store.as_deref(), &level).await?;
     count_reading(&state);
+    crate::sketches::record_level(&state, &level);
     send_downstream(&state);
     Ok(Json(level))
 }
@@ -222,6 +223,7 @@ pub async fn rain(
         .ok_or_else(not_a_station)?;
     keep(store.as_deref(), &level).await?;
     count_reading(&state);
+    crate::sketches::record_level(&state, &level);
     send_downstream(&state);
     Ok(Json(level))
 }

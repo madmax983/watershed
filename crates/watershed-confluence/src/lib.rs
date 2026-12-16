@@ -10,6 +10,7 @@ pub mod edge;
 pub mod gauges;
 pub mod overlay;
 pub mod plan;
+pub mod river_sketches;
 pub mod supervisor;
 
 use std::sync::Arc;
@@ -83,7 +84,10 @@ pub fn app(supervisor: Arc<Supervisor>) -> anyhow::Result<AppBuilder> {
             drought::console_flood,
             drought::console_takeover,
             drought::console_giveback,
-            drought::api_coverage
+            drought::api_coverage,
+            river_sketches::api_sketches,
+            river_sketches::api_sketch_readings,
+            river_sketches::console_sketches
         ])
         .state_initializer(move |state| {
             state.insert_extension(console);
