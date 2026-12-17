@@ -179,3 +179,16 @@ fn an_insert_names_the_records_it_drops() {
         "a new record under the same key drops none"
     );
 }
+
+#[test]
+fn an_insert_gives_the_expiry_of_each_dropped_record_and_take_returns_it() {
+    let records = SessionRecords::default();
+    let dead = session_key("dead");
+    let _ = records.insert_at(&dead, &SessionRecord::new("u", Vec::new(), 100), 50);
+    let live = session_key("live");
+    let dropped = records.insert_expiring(&live, &SessionRecord::new("u", Vec::new(), 900), 200);
+    assert_eq!(dropped, vec![(dead, 100)]);
+    let taken = records.take(&live).expect("the record");
+    assert_eq!(taken.expires_at, 900);
+    assert!(records.take(&live).is_none());
+}

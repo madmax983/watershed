@@ -644,3 +644,15 @@ class FarOrigin(unittest.TestCase):
 
         self.assertTrue(act4_far_origin.reduction_verdict(0, "median -80%")[0])
         self.assertFalse(act4_far_origin.reduction_verdict(1, "reduction 10% below 50%")[0])
+
+
+class Waivers(unittest.TestCase):
+    """A waiver is not a pass: the substitute rows show as waived."""
+
+    def test_the_substitute_rows_are_waived(self):
+        self.assertEqual(runner.waived_rows(), [10, 18])
+
+    def test_verify_marks_the_matrix_part_when_rows_are_waived(self):
+        text = (core.ROOT / "verify.sh").read_text()
+        self.assertIn("python3 -m tools.drill --waived", text)
+        self.assertIn("waived rows:", text)

@@ -618,7 +618,8 @@ impl Supervisor {
     /// # Errors
     ///
     /// Returns [`SupervisorError::NotTakenOver`] when the standby does not
-    /// serve the station, or the error of a stop or a start.
+    /// serve the station, or the error of a stop, a wipe or a start. After
+    /// the standby stops, the rewire task runs also on an error.
     #[allow(
         clippy::significant_drop_tightening,
         reason = "the guard goes to the rewire task at the end"
@@ -635,13 +636,20 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(slug.as_str());
-        self.wipe(slug.as_str())?;
-        self.wipe(STANDBY)?;
-        self.start_locked(slug.as_str()).await?;
-        self.start_locked(STANDBY).await?;
-        tracing::info!(station = slug.as_str(), "supervisor: the station is back");
+        // From here the station serves itself, so the upstream stations
+        // must point at it, also when a step below fails.
+        let restored = async {
+            self.wipe(slug.as_str())?;
+            self.wipe(STANDBY)?;
+            self.start_locked(slug.as_str()).await?;
+            self.start_locked(STANDBY).await
+        }
+        .await;
+        if restored.is_ok() {
+            tracing::info!(station = slug.as_str(), "supervisor: the station is back");
+        }
         self.rewire_upstream_later(slug, op);
-        Ok(())
+        restored
     }
 
     /// Whether the process runs (a frozen process runs).

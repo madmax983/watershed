@@ -87,7 +87,7 @@ def copy_tree(dest: Path) -> None:
     shutil.copytree(
         ROOT / "crates",
         dest / "crates",
-        ignore=shutil.ignore_patterns("target"),
+        ignore=shutil.ignore_patterns("target", ".watershed"),
         copy_function=shutil.copy,
     )
 

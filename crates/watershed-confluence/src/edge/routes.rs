@@ -146,9 +146,10 @@ pub async fn me_session(
         vec!["reader".to_owned()],
         now_secs().saturating_add(SESSION_TTL.as_secs()),
     );
-    let _old_key = edge.sign_out(&old_id);
-    let _key = edge.sign_in(&id, &record);
-    edge.sync_sessions().await;
+    let old_key = edge.sign_out(&old_id);
+    let key = edge.sign_in(&id, &record);
+    let keys: Vec<_> = old_key.into_iter().chain([key]).collect();
+    edge.sync_session_keys(&keys).await;
     Ok(Redirect::to(watershed_estuary::ME_PATH))
 }
 

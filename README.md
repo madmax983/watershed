@@ -46,6 +46,10 @@ console says which station the standby serves.
 - `POST /api/edge/target` needs the header `x-watershed-admin-token` with
   the admin token. A publish target that is not loopback must be in
   `WATERSHED_EDGE_HOSTS` (comma separated).
+- A sign-in sends only its own session changes to the edge. Other changes
+  wait for the next sync. At most 2048 changes wait; when the queue is
+  full, the change for the record that dies first goes. A new target keeps
+  the deletes that wait.
 - The gauge reader needs `WATERSHED_GAUGE_CALLERS='name=token,...'` (MCP
   bearer tokens, 16 or more characters) and
   `WATERSHED_GAUGE_HYDROLOGISTS='name=key,...'` (desk keys for the sign-off

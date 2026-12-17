@@ -79,11 +79,15 @@ pub fn within_sigmas(estimate: f64, truth: f64, standard_error: f64) -> bool {
     (estimate - truth).abs() <= SIGMAS * standard_error
 }
 
-/// Whether a distinct count is within [`SIGMAS`] relative standard errors.
+/// Whether a distinct count is within [`SIGMAS`] relative standard errors,
+/// plus one count.
+///
+/// The standard error is for a large count. At a small count, two keys in
+/// one register cost one whole count, so the check allows one more.
 #[must_use]
 pub fn distinct_within(estimate: u64, exact: u64, standard_error: f64) -> bool {
     let truth = to_f64(exact);
-    (to_f64(estimate) - truth).abs() <= SIGMAS * standard_error * truth
+    (to_f64(estimate) - truth).abs() <= SIGMAS.mul_add(standard_error * truth, 1.0)
 }
 
 /// The most of `trials` that may fail at rate `p`: the mean plus

@@ -30,7 +30,7 @@ use watershed_ui::StationView;
 use crate::console::Console;
 use publish::{PublishBatch, PublishEntry, PublishError, PublishReceipt, PublishTarget, Shard};
 use seed::{Account, AdminToken};
-use session::{RecordIdentity, SessionKey, SessionRecord, SessionRecords};
+use session::{MAX_SESSION_RECORDS, RecordIdentity, SessionKey, SessionRecord, SessionRecords};
 use views::History;
 
 /// The most field notes the origin keeps. Older notes go first.
@@ -43,6 +43,9 @@ pub const MAX_NOTE_LEN: usize = watershed_station::sketches::MAX_NOTE_LEN;
 pub const SESSION_SHARD: &str = "me";
 /// How long a session record lives.
 pub const SESSION_TTL: Duration = Duration::from_hours(1);
+/// The most session changes that wait for the target. Puts are at most
+/// [`MAX_SESSION_RECORDS`]; the rest of the room is for deletes.
+pub const MAX_PENDING_SESSIONS: usize = 2 * MAX_SESSION_RECORDS;
 
 /// The current time, in Unix seconds.
 #[must_use]
@@ -159,11 +162,12 @@ pub struct PublishReport {
 }
 
 /// A session put (`Some`) or delete (`None`) that waits for the target,
-/// and the version it got when it was queued.
+/// the version it got when it was queued, and the expiry of the record.
 #[derive(Debug, Clone)]
 struct SessionChange {
     value: Option<Vec<u8>>,
     version: u64,
+    expires_at: u64,
 }
 
 /// One publish target, the version of each key that it has taken, and
@@ -184,26 +188,43 @@ impl Sink {
         }
     }
 
-    /// Queue a put (`Some`) or a delete (`None`) of `key`. It replaces a
-    /// change of `key` that still waits.
-    fn queue(&self, key: &SessionKey, value: Option<Vec<u8>>) {
+    /// Queue a put (`Some`) or a delete (`None`) of `key`, for a record
+    /// that expires at `expires_at`. It replaces a change of `key` that
+    /// still waits. At most [`MAX_PENDING_SESSIONS`] changes wait.
+    fn queue(&self, key: &SessionKey, value: Option<Vec<u8>>, expires_at: u64) {
         let change = SessionChange {
             value,
             version: next_version(),
+            expires_at,
         };
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), change);
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions.insert(key.clone(), change);
+        let dropped = trim(&mut sessions, now_secs());
+        drop(sessions);
+        if dropped > 0 {
+            tracing::warn!(dropped, "edge: the session queue is full");
+        }
     }
 
-    /// Each session change that waits.
-    fn pending(&self) -> Vec<(SessionKey, SessionChange)> {
+    /// Each session change that waits, or only those of `keys`.
+    fn pending(&self, keys: Option<&[SessionKey]>) -> Vec<(SessionKey, SessionChange)> {
         self.sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
+            .filter(|(k, _)| keys.is_none_or(|keys| keys.contains(k)))
             .map(|(k, c)| (k.clone(), c.clone()))
+            .collect()
+    }
+
+    /// Each delete that waits, for a record that is live at `now`.
+    fn live_deletes(&self, now: u64) -> Vec<(SessionKey, u64)> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, c)| c.value.is_none() && c.expires_at > now)
+            .map(|(k, c)| (k.clone(), c.expires_at))
             .collect()
     }
 
@@ -384,8 +405,15 @@ impl Edge {
         // records.
         let mut slot = self.sink.write().unwrap_or_else(PoisonError::into_inner);
         let sink = Sink::new(target);
-        for (key, record) in self.records.live(now_secs()) {
-            sink.queue(&key, Some(record.to_bytes()));
+        let now = now_secs();
+        // A delete that waits stays: the new target can hold the record.
+        if let Some(old) = slot.as_ref() {
+            for (key, expires_at) in old.live_deletes(now) {
+                sink.queue(&key, None, expires_at);
+            }
+        }
+        for (key, record) in self.records.live(now) {
+            sink.queue(&key, Some(record.to_bytes()), record.expires_at);
         }
         *slot = Some(Arc::new(sink));
         drop(slot);
@@ -398,12 +426,12 @@ impl Edge {
     pub fn sign_in(&self, session_id: &str, record: &SessionRecord) -> SessionKey {
         let key = session::session_key(session_id);
         let sink = self.sink.read().unwrap_or_else(PoisonError::into_inner);
-        let dropped = self.records.insert(&key, record);
+        let dropped = self.records.insert_expiring(&key, record, now_secs());
         if let Some(sink) = sink.as_ref() {
-            for gone in &dropped {
-                sink.queue(gone, None);
+            for (gone, expires_at) in &dropped {
+                sink.queue(gone, None, *expires_at);
             }
-            sink.queue(&key, Some(record.to_bytes()));
+            sink.queue(&key, Some(record.to_bytes()), record.expires_at);
         }
         drop(sink);
         key
@@ -415,12 +443,12 @@ impl Edge {
     pub fn sign_out(&self, session_id: &str) -> Option<SessionKey> {
         let key = session::session_key(session_id);
         let sink = self.sink.read().unwrap_or_else(PoisonError::into_inner);
-        let removed = self.records.remove(&key);
-        if removed && let Some(sink) = sink.as_ref() {
-            sink.queue(&key, None);
+        let removed = self.records.take(&key);
+        if let (Some(record), Some(sink)) = (&removed, sink.as_ref()) {
+            sink.queue(&key, None, record.expires_at);
         }
         drop(sink);
-        removed.then_some(key)
+        removed.map(|_| key)
     }
 
     /// Keep a field note. Only the origin takes writes. The store keeps the
@@ -484,7 +512,7 @@ impl Edge {
             }
             reports.push(report);
         }
-        reports.extend(send_sessions(&sink).await);
+        reports.extend(send_sessions(&sink, None).await);
         reports
     }
 
@@ -492,7 +520,17 @@ impl Edge {
     /// that fails waits for the next sync.
     pub async fn sync_sessions(&self) -> Vec<PublishReport> {
         match self.sink() {
-            Some(sink) => send_sessions(&sink).await,
+            Some(sink) => send_sessions(&sink, None).await,
+            None => Vec::new(),
+        }
+    }
+
+    /// Send the session changes of `keys` that wait, and nothing else. A
+    /// request sends only its own changes, so it does not wait for a long
+    /// queue.
+    pub async fn sync_session_keys(&self, keys: &[SessionKey]) -> Vec<PublishReport> {
+        match self.sink() {
+            Some(sink) => send_sessions(&sink, Some(keys)).await,
             None => Vec::new(),
         }
     }
@@ -522,15 +560,35 @@ impl Edge {
     }
 }
 
+/// Drop session changes until at most [`MAX_PENDING_SESSIONS`] wait.
+/// A change for a dead record goes first: the edge refuses a dead record
+/// anyway. Then the change whose record dies first. Ties drop the oldest
+/// change. Returns the number dropped.
+fn trim(sessions: &mut BTreeMap<SessionKey, SessionChange>, now: u64) -> usize {
+    let mut dropped = 0;
+    while sessions.len() > MAX_PENDING_SESSIONS {
+        let first = sessions
+            .iter()
+            .min_by_key(|(_, c)| (c.expires_at > now, c.expires_at, c.version))
+            .map(|(k, _)| k.clone());
+        let Some(key) = first else {
+            break;
+        };
+        sessions.remove(&key);
+        dropped += 1;
+    }
+    dropped
+}
+
 /// Send each session change of `sink` that waits, one key per batch,
 /// with the version of the change. The edge store skips a change older
 /// than the one it holds, so the order of the batches does not matter.
-async fn send_sessions(sink: &Sink) -> Vec<PublishReport> {
+async fn send_sessions(sink: &Sink, keys: Option<&[SessionKey]>) -> Vec<PublishReport> {
     let Ok(shard) = Shard::new(SESSION_SHARD) else {
         return Vec::new();
     };
     let mut reports = Vec::new();
-    for (key, change) in sink.pending() {
+    for (key, change) in sink.pending(keys) {
         let entry = change.value.map_or_else(
             || PublishEntry::delete(key.as_str()),
             |value| PublishEntry::put(key.as_str(), value),

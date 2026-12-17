@@ -140,11 +140,24 @@ impl SessionRecords {
     /// that dies first when the store is full. A record that `key` held
     /// before is replaced, not dropped.
     pub fn insert_at(&self, key: &SessionKey, record: &SessionRecord, now: u64) -> Vec<SessionKey> {
+        self.insert_expiring(key, record, now)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// [`Self::insert_at`], with the expiry of each dropped record.
+    pub fn insert_expiring(
+        &self,
+        key: &SessionKey,
+        record: &SessionRecord,
+        now: u64,
+    ) -> Vec<(SessionKey, u64)> {
         let mut records = self.records.write().unwrap_or_else(PoisonError::into_inner);
-        let mut dropped: Vec<SessionKey> = records
+        let mut dropped: Vec<(SessionKey, u64)> = records
             .iter()
             .filter(|(k, r)| r.expires_at <= now && *k != key)
-            .map(|(k, _)| k.clone())
+            .map(|(k, r)| (k.clone(), r.expires_at))
             .collect();
         records.retain(|_, r| r.expires_at > now);
         records.remove(key);
@@ -152,12 +165,12 @@ impl SessionRecords {
             let first = records
                 .iter()
                 .min_by_key(|(_, r)| r.expires_at)
-                .map(|(k, _)| k.clone());
-            let Some(k) = first else {
+                .map(|(k, r)| (k.clone(), r.expires_at));
+            let Some((k, expires_at)) = first else {
                 break;
             };
             records.remove(&k);
-            dropped.push(k);
+            dropped.push((k, expires_at));
         }
         records.insert(key.clone(), record.clone());
         drop(records);
@@ -178,11 +191,15 @@ impl SessionRecords {
 
     /// Remove the record under `key`. `true` when there was one.
     pub fn remove(&self, key: &SessionKey) -> bool {
+        self.take(key).is_some()
+    }
+
+    /// Remove the record under `key` and return it.
+    pub fn take(&self, key: &SessionKey) -> Option<SessionRecord> {
         self.records
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(key)
-            .is_some()
     }
 
     /// The number of records.

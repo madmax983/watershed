@@ -8,6 +8,9 @@
 //!
 //! The reader password and the admin token are in
 //! `<run dir>/edge-seed.json`. The first start makes the file.
+//!
+//! A one-shot Autumn mode (`autumn routes`, `autumn build`) starts no
+//! station. It still makes the run directory.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,8 +55,18 @@ async fn run() -> anyhow::Result<()> {
     watershed_confluence::write_static_files().context("write static files")?;
     plan.write_env_files().context("write the env files")?;
     let supervisor = Arc::new(Supervisor::new(plan, station_bin()?));
-    supervisor.start_basin().await.context("start the basin")?;
-    let app = watershed_confluence::app(Arc::clone(&supervisor), &edge)?;
+    // Start the stations in a startup hook. A one-shot mode (a route dump,
+    // `autumn build`) exits before the hooks run, so it starts no station.
+    let starter = Arc::clone(&supervisor);
+    let app = watershed_confluence::app(Arc::clone(&supervisor), &edge)?.on_startup(move |_| {
+        let starter = Arc::clone(&starter);
+        async move {
+            starter
+                .start_basin()
+                .await
+                .map_err(autumn_web::AutumnError::internal_server_error)
+        }
+    });
     Box::pin(app.run()).await;
     supervisor.stop_all().await;
     Ok(())

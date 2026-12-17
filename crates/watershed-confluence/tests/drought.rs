@@ -169,7 +169,7 @@ fn act_three_the_drought() {
     // A second flood, then kill -9 at once: some readings are pending.
     assert_eq!(basin.post("/console/flood", None).0, 200);
     let before = ledger(&basin, HEADWATER);
-    let (status, page) = basin.post(&format!("/console/stations/{HEADWATER}/takeover"), None);
+    let (status, page) = basin.handover(&format!("/console/stations/{HEADWATER}/takeover"));
     assert_eq!(status, 200, "{page}");
     assert!(page.contains("served by standby"), "the console says so");
 
@@ -222,7 +222,7 @@ fn act_three_the_drought() {
 
     // The station comes back; the standby waits again. Nothing covered is
     // lost on the way back either.
-    let (status, body) = basin.post(&format!("/console/stations/{HEADWATER}/giveback"), None);
+    let (status, body) = basin.handover(&format!("/console/stations/{HEADWATER}/giveback"));
     assert_eq!(status, 200, "{body}");
     basin.wait_for("the station to serve itself", DEADLINE, |b| {
         let l = ledger(b, HEADWATER);

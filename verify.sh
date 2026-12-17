@@ -115,7 +115,8 @@ routes_audit() {
   (cd crates/watershed-station &&
     WATERSHED_ROLE=station WATERSHED_SLUG=alder autumn routes audit --bin watershed-station) &&
     (cd crates/watershed-estuary && autumn routes audit --bin estuary-origin) &&
-    (cd crates/watershed-confluence && autumn routes audit) &&
+    (cd crates/watershed-confluence &&
+      WATERSHED_RUN_DIR="$(mktemp -d)" autumn routes audit) &&
     (cd crates/watershed-gauge-reader && autumn routes audit) &&
     (cd crates/watershed-headwaters && autumn routes audit)
 }
@@ -164,6 +165,12 @@ else
 fi
 if ((RAN_DRILL == 2)); then
   step 7 "PITCH matrix over both drill runs (R11)" matrix
+  # A waiver is not a pass: show the waived rows in the summary.
+  waived="$(python3 -m tools.drill --waived | paste -sd, -)"
+  if [[ -n "$waived" ]]; then
+    last=$((${#RESULTS[@]} - 1))
+    RESULTS[last]="${RESULTS[last]/#PASS /PART }; waived rows: ${waived//,/, }"
+  fi
 else
   skip 7 "PITCH matrix over both drill runs (R11)" "steps 6 and 7 did not both run"
 fi

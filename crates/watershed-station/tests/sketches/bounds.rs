@@ -223,6 +223,22 @@ fn exact_shingles_follow_of_text() {
     );
 }
 
+/// Regression: three distinct discharges gave an estimate of 2. Two of
+/// them fell in one register. At a small count one collision costs one
+/// whole count, so the check allows one count over three standard errors.
+#[test]
+fn distinct_within_allows_one_collision_at_a_small_count() {
+    let se = 0.016;
+    assert!(exact::distinct_within(2, 3, se));
+    assert!(exact::distinct_within(4, 3, se));
+    assert!(!exact::distinct_within(1, 3, se));
+    assert!(exact::distinct_within(0, 0, se));
+    assert!(!exact::distinct_within(2, 0, se));
+    // A large count keeps the three-sigma relative bound.
+    assert!(exact::distinct_within(1_048, 1_000, se));
+    assert!(!exact::distinct_within(1_050, 1_000, se));
+}
+
 #[test]
 fn exact_quantile_uses_the_floor_rank() {
     let values = [1.0, 2.0, 3.0, 4.0];

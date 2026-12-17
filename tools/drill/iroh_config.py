@@ -372,6 +372,9 @@ def _traced_basin(work: Path, trace: Path, procs: list) -> bool:
             seen = f"no answer ({err})"
         log = (work / "basin.log").read_text(errors="replace")[-1500:]
         print(f"      basin not flowing: /api/basin {seen}\n      log tail: {log}")
+        # The run directory is removed at exit; keep the station logs.
+        if (run_dir / "logs").is_dir():
+            shutil.copytree(run_dir / "logs", work / "basin-logs", dirs_exist_ok=True)
         return False
     return http("POST", addr, "/console/rain")[0] == 200
 

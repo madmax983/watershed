@@ -14,9 +14,9 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use edge_common::{PASSWORD, READER, cookie_of, origin, sample_view, seeded};
 use tokio::sync::Notify;
-use watershed_confluence::edge::Edge;
 use watershed_confluence::edge::publish::{PUBLISH_PATH, PublishTarget};
 use watershed_confluence::edge::session::{SessionRecord, session_key};
+use watershed_confluence::edge::{Edge, MAX_PENDING_SESSIONS, SESSION_SHARD};
 use watershed_ui::StationView;
 
 /// The longest wait for one step of a test.
@@ -280,4 +280,85 @@ async fn a_dropped_record_is_deleted_at_the_edge() {
         None,
         "a sign-out deletes the record"
     );
+}
+
+/// The session batches that the fake edge got.
+fn session_requests(fake: &FakeEdge) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|s| *s == SESSION_SHARD)
+        .count()
+}
+
+/// Review round 3: while the target refuses, the queue of session changes
+/// stays bounded. The newest change is kept.
+#[tokio::test]
+async fn the_session_queue_stays_bounded_while_the_target_refuses() {
+    let (target, fake) = fake_edge().await;
+    let edge = Edge::default();
+    edge.set_target(target);
+    let long = u64::MAX / 2;
+    let keep = edge.sign_in("keep", &SessionRecord::new("u", Vec::new(), long));
+    let _ = edge.sync_sessions().await;
+    assert!(fake.raw(keep.as_str()).is_some());
+
+    fake.set_failing(true);
+    let n = MAX_PENDING_SESSIONS + 50;
+    for i in 0..n {
+        let id = format!("s-{i}");
+        let _ = edge.sign_in(&id, &SessionRecord::new("u", Vec::new(), long));
+        let _ = edge.sign_out(&id);
+    }
+    let _ = edge.sign_out("keep").expect("a record");
+    fake.set_failing(false);
+    let before = session_requests(&fake);
+    let _ = edge.sync_sessions().await;
+    let sent = session_requests(&fake) - before;
+    assert!(
+        sent <= MAX_PENDING_SESSIONS,
+        "{sent} batches for a bound of {MAX_PENDING_SESSIONS}"
+    );
+    assert_eq!(fake.raw(keep.as_str()), None, "the newest delete was sent");
+}
+
+/// Review round 3: the sign-in route sends its own record only. Other
+/// changes wait for the next sync.
+#[tokio::test]
+async fn the_sign_in_route_sends_only_its_own_record() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(target);
+    fake.set_failing(true);
+    for i in 0..10 {
+        let _ = edge.sign_in(
+            &format!("other-{i}"),
+            &SessionRecord::new("u", Vec::new(), u64::MAX / 2),
+        );
+    }
+    fake.set_failing(false);
+    let before = fake.requests().len();
+    let key = sign_in_route(&edge).await;
+    assert!(fake.raw(&key).is_some(), "the route sent its record");
+    assert_eq!(fake.requests().len() - before, 1, "{:?}", fake.requests());
+    let _ = edge.sync_sessions().await;
+    assert_eq!(fake.requests().len() - before, 11, "the others follow");
+}
+
+/// Review round 3: a delete that waits is kept when the target changes.
+#[tokio::test]
+async fn a_new_target_keeps_the_deletes_that_wait() {
+    let (target, fake) = fake_edge().await;
+    let edge = Edge::default();
+    edge.set_target(target.clone());
+    let key = edge.sign_in("gone", &SessionRecord::new("u", Vec::new(), u64::MAX / 2));
+    let _ = edge.sync_sessions().await;
+    assert!(fake.raw(key.as_str()).is_some());
+
+    fake.set_failing(true);
+    let _ = edge.sign_out("gone").expect("a record");
+    let _ = edge.sync_sessions().await;
+    edge.set_target(target);
+    fake.set_failing(false);
+    let _ = edge.sync().await;
+    assert_eq!(fake.raw(key.as_str()), None, "the delete reached the edge");
 }

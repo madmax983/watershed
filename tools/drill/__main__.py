@@ -68,6 +68,12 @@ def pitch_substitutes(text: str | None = None) -> list[int]:
     return sorted(rows)
 
 
+def waived_rows() -> list[int]:
+    """The PITCH rows that name a check but count as waivers (substitutes)."""
+    named = pitch_checks()
+    return sorted(set(pitch_substitutes()) & {r for rs in named.values() for r in rs})
+
+
 def matrix_result(results: list[core.Result], full: bool,
                   selected: set[str] | None = None) -> core.Result:
     """R11: every check that PITCH.md names ran and passed.
@@ -91,7 +97,7 @@ def matrix_result(results: list[core.Result], full: bool,
     if bad:
         return core.Result(MATRIX, "fail", "; ".join(bad))
     ran = sum(1 for n in named if n in status)
-    waived = sorted(set(pitch_substitutes()) & {r for rs in named.values() for r in rs})
+    waived = waived_rows()
     listed = f" ({', '.join(map(str, waived))})" if waived else ""
     return core.Result(MATRIX, "pass",
                        f"{rows} rows: {rows - len(waived)} checked, {len(waived)} waived{listed}; "
@@ -161,9 +167,14 @@ def main() -> int:
     parser.add_argument("--merge", nargs="+", type=Path,
                         help="judge the matrix over these results files; run no check")
     parser.add_argument("--skipped", type=Path, help="print the skipped checks of a results file")
+    parser.add_argument("--waived", action="store_true",
+                        help="print the PITCH rows that count as waivers")
     parser.add_argument("--list", action="store_true", help="list the checks and exit")
     parser.add_argument("--no-basin", action="store_true", help="skip checks that need the basin")
     args = parser.parse_args()
+    if args.waived:
+        print("\n".join(map(str, waived_rows())))
+        return 0
     if args.skipped:
         print("\n".join(skipped_names(args.skipped)))
         return 0
@@ -185,8 +196,8 @@ def main() -> int:
     results = require(results, args.require)
     results.append(matrix_result(results, full, selected))
     print(f"{results[-1].status.upper():4}  {results[-1].name}", flush=True)
-    if results[-1].status != "pass":
-        print("      " + results[-1].detail, flush=True)
+    # The matrix detail also counts the waived rows, so print it on a pass too.
+    print("      " + results[-1].detail, flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps([r.__dict__ for r in results], indent=2))
     counts = {s: sum(r.status == s for r in results) for s in ("pass", "fail", "skip")}

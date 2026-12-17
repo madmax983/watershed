@@ -246,3 +246,44 @@ fn a_station_thawed_after_a_takeover_sends_to_the_successor() {
         discharge(&standby) == Some(sum)
     });
 }
+
+/// A giveback that fails after the standby stops still points the upstream
+/// stations at the station's own process. Here the standby's volume is a
+/// file, so the giveback cannot wipe it.
+#[test]
+fn a_giveback_that_fails_part_way_still_rewires_upstream() {
+    let basin = Basin::start();
+    basin.wait_for("six flowing stations", DEADLINE, |b| {
+        STATIONS.iter().all(|s| state(b, s) == "flowing")
+    });
+    let (alder, birch, cedar, standby) = (
+        basin.socket("alder"),
+        basin.socket("birch"),
+        basin.socket("cedar"),
+        basin.socket("standby"),
+    );
+    basin.wait_for("the stores above and at cedar", DEADLINE, |_| {
+        store_open(&alder) && store_open(&birch) && store_open(&cedar)
+    });
+    let (status, page) = basin.handover("/console/stations/cedar/takeover");
+    assert_eq!(status, 200, "{page}");
+    basin.wait_for("cedar to flow from the standby", DEADLINE, |b| {
+        state(b, "cedar") == "flowing"
+    });
+
+    let volume = basin.dir.path().join("run/data/volumes/standby");
+    std::fs::rename(&volume, volume.with_extension("moved")).expect("move the volume");
+    std::fs::write(&volume, b"not a directory").expect("a file in its place");
+    let (status, body) = basin.handover("/console/stations/cedar/giveback");
+    assert!(status >= 400, "the giveback must fail: {status} {body}");
+    assert!(!answers(&standby), "the standby stopped");
+    assert_eq!(ledger(&basin, "cedar")["served_by"], "cedar");
+
+    let (status, page) = basin.post("/console/stations/cedar/restart", None);
+    assert!(status < 400, "{status} {page}");
+    basin.wait_for("cedar to open its store", DEADLINE, |_| store_open(&cedar));
+    let sum = rain_once(&alder, &birch, 5);
+    basin.wait_for("cedar to hear the new rain", DEADLINE, |_| {
+        discharge(&cedar) == Some(sum)
+    });
+}
