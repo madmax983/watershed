@@ -19,8 +19,8 @@ from pathlib import Path
 from unittest import mock
 
 from tools.drill import __main__ as runner
-from tools.drill import (act1_headwaters, act2_basin, act3_drought, act6_canary, act7_gauge_reader,
-                         core, ridealong)
+from tools.drill import (act1_headwaters, act2_basin, act3_drought, act4_estuary, act6_canary,
+                         act7_gauge_reader, core, ridealong)
 
 STRANGER_ID = "a" * 64
 
@@ -63,42 +63,82 @@ def ctx_with(basin) -> core.Context:
     return core.Context(work=Path(tempfile.mkdtemp()), basin=basin)
 
 
-def stranger_basin(refusals, views):
-    report = {"stranger_running": True, "refusals": refusals, "stations": {}}
-    basin = FakeBasin(report=report, plan={"stranger": {"id": STRANGER_ID}})
-    return basin, views
+def stranger_basin(refusals, confluence):
+    report = {"stranger_running": True, "refusals": refusals, "stations": {},
+              "members": confluence}
+    return FakeBasin(report=report, plan={"stranger": {"id": STRANGER_ID}})
 
 
 EIGHT = [f"m{i} alive" for i in range(7)] + ["confluence alive"]
+STATION_NAMES = ("alder", "birch", "cedar", "dunlin", "elm", "fen")
+SEVEN_REFUSALS = {f"m{i}": 2 for i in range(7)}
+
+
+def seven_views(**changed):
+    """The /basin views of the six stations and the standby, all with eight members."""
+    views = {name: {"members": EIGHT} for name in STATION_NAMES + ("standby",)}
+    views.update(changed)
+    return {k: v for k, v in views.items() if v is not None}
 
 
 class StrangerCheck(unittest.TestCase):
     """R2, I-1: act2.stranger_is_refused_and_counted."""
 
-    def run_check(self, refusals, views):
-        basin, views = stranger_basin(refusals, views)
+    def run_check(self, refusals, views, confluence=EIGHT):
+        basin = stranger_basin(refusals, confluence)
+        seen = {}
+
+        def member_views(_b, standby=False):
+            seen["standby"] = standby
+            return views
+
         with mock.patch.object(act2_basin, "wait_for", quick_wait), \
-                mock.patch.object(act2_basin, "_station_views", lambda _b: views):
-            return act2_basin.stranger_refused(ctx_with(basin))
+                mock.patch.object(act2_basin, "_member_views", member_views):
+            out = act2_basin.stranger_refused(ctx_with(basin))
+        self.assertTrue(seen.get("standby"), "the check reads the standby's view")
+        return out
 
     def test_a_stranger_in_a_member_list_fails(self):
-        views = {"alder": {"members": EIGHT[:7] + ["stranger alive"]}}
-        ok, detail = self.run_check({f"m{i}": 1 for i in range(7)}, views)
+        views = seven_views(alder={"members": EIGHT[:7] + ["stranger alive"]})
+        ok, detail = self.run_check(SEVEN_REFUSALS, views)
         self.assertFalse(ok, detail)
 
     def test_one_refusal_of_seven_is_not_enough(self):
         refusals = {f"m{i}": 0 for i in range(7)} | {"m0": 1}
-        ok, detail = self.run_check(refusals, {"alder": {"members": EIGHT}})
+        ok, detail = self.run_check(refusals, seven_views())
         self.assertFalse(ok, detail)
 
     def test_a_ninth_member_fails(self):
-        views = {"alder": {"members": EIGHT + ["other alive"]}}
-        ok, detail = self.run_check({f"m{i}": 1 for i in range(7)}, views)
+        views = seven_views(alder={"members": EIGHT + ["other alive"]})
+        ok, detail = self.run_check(SEVEN_REFUSALS, views)
         self.assertFalse(ok, detail)
 
-    def test_seven_refusals_and_eight_members_pass(self):
-        views = {name: {"members": EIGHT} for name in ("alder", "birch")}
-        ok, detail = self.run_check({f"m{i}": 2 for i in range(7)}, views)
+    def test_a_stranger_in_the_confluence_view_fails(self):
+        ok, detail = self.run_check(SEVEN_REFUSALS, seven_views(),
+                                    confluence=EIGHT[:7] + ["stranger alive"])
+        self.assertFalse(ok, detail)
+        self.assertIn("confluence", detail)
+
+    def test_a_confluence_view_with_seven_members_fails(self):
+        ok, detail = self.run_check(SEVEN_REFUSALS, seven_views(), confluence=EIGHT[:7])
+        self.assertFalse(ok, detail)
+
+    def test_a_stranger_in_the_standby_view_fails(self):
+        views = seven_views(standby={"members": EIGHT[:7] + ["stranger alive"]})
+        ok, detail = self.run_check(SEVEN_REFUSALS, views)
+        self.assertFalse(ok, detail)
+        self.assertIn("standby", detail)
+
+    def test_a_standby_that_does_not_answer_fails(self):
+        ok, detail = self.run_check(SEVEN_REFUSALS, seven_views(standby=None))
+        self.assertFalse(ok, detail)
+
+    def test_a_station_that_does_not_answer_fails(self):
+        ok, detail = self.run_check(SEVEN_REFUSALS, seven_views(fen=None))
+        self.assertFalse(ok, detail)
+
+    def test_seven_refusals_and_eight_members_everywhere_pass(self):
+        ok, detail = self.run_check(SEVEN_REFUSALS, seven_views())
         self.assertTrue(ok, detail)
 
 
@@ -164,6 +204,107 @@ class Matrix(unittest.TestCase):
             self.assertEqual(runner.matrix_result(merged, full=True).status, "pass")
         with self.named({a: [1], b: [2], "act1.not_in_either_run": [3]}):
             self.assertEqual(runner.matrix_result(merged, full=True).status, "fail")
+
+
+class MatrixWaivers(unittest.TestCase):
+    """R11: a substitute row is a waiver, not a pass."""
+
+    def test_pitch_names_rows_10_and_18_as_substitutes(self):
+        self.assertEqual(runner.pitch_substitutes(), [10, 18])
+
+    def test_the_parser_reads_only_the_substitutes_bullets(self):
+        text = ("## Partial checks\n\n### Substitutes\n\nIntro.\n\n- 10: one\n  more 3\n"
+                "- 18: two\n\n### Parts with no check\n\n- 1: three\n- 33, 34: four\n")
+        self.assertEqual(runner.pitch_substitutes(text), [10, 18])
+
+    def test_substitutes_are_reported_as_waived_and_the_matrix_passes(self):
+        a, b = sorted({c.name for c in core.REGISTRY})[:2]
+        results = [core.Result(a, "pass"), core.Result(b, "pass")]
+        with mock.patch.object(runner, "pitch_checks", lambda: {a: [10], b: [11, 18]}), \
+                mock.patch.object(runner, "pitch_substitutes", lambda: [10, 18]):
+            res = runner.matrix_result(results, full=True)
+        self.assertEqual(res.status, "pass", res.detail)
+        self.assertIn("3 rows: 1 checked, 2 waived (10, 18)", res.detail)
+        self.assertIn("2 of 2 named checks ran and passed", res.detail)
+
+    def test_with_no_substitutes_every_row_is_checked(self):
+        a = sorted({c.name for c in core.REGISTRY})[0]
+        with mock.patch.object(runner, "pitch_checks", lambda: {a: [1, 2]}), \
+                mock.patch.object(runner, "pitch_substitutes", lambda: []):
+            res = runner.matrix_result([core.Result(a, "pass")], full=True)
+        self.assertEqual(res.status, "pass", res.detail)
+        self.assertIn("2 rows: 2 checked, 0 waived", res.detail)
+
+    def test_the_partial_checks_intro_does_not_call_the_rows_passes(self):
+        pitch = (core.ROOT / "PITCH.md").read_text()
+        intro = pitch.split("## Partial checks", 1)[1].split("### Substitutes", 1)[0]
+        self.assertNotIn("rows pass", intro)
+
+
+class OriginPublishCheck(unittest.TestCase):
+    """Entry 34: act4do.origin_publish_is_accepted reads the worker's store."""
+
+    def run_check(self, reports, objects):
+        token = "the-token"
+        stations = {s: {"state": "flowing"} for s in STATION_NAMES}
+
+        def target(_path, _body=None, headers=None, **_kw):
+            if (headers or {}).get(act4_estuary.ADMIN_HEADER) != token:
+                return (401, {}, b"")
+            return (200, {}, json.dumps(reports).encode())
+
+        basin = FakeBasin(report={"stations": stations})
+        basin.post = target
+        worker = mock.Mock(addr="127.0.0.1:9")
+        worker.objects.return_value = objects
+        with mock.patch.object(act4_estuary, "_node_js", lambda: "node"), \
+                mock.patch.object(act4_estuary, "_worker", lambda _c: worker), \
+                mock.patch.object(act4_estuary, "_seed", lambda _b: {"admin_token": token}), \
+                mock.patch.object(act4_estuary, "wait_for", quick_wait):
+            return act4_estuary.origin_publish_accepted(ctx_with(basin))
+
+    @staticmethod
+    def report(shard):
+        return {"shard": shard, "result": {"Ok": {"written": 1}}}
+
+    def test_a_short_answer_passes_when_the_worker_holds_every_station(self):
+        # The background sync published two stations first (the race).
+        reports = [self.report(s) for s in STATION_NAMES[2:]]
+        objects = {s: [s] for s in STATION_NAMES}
+        ok, detail = self.run_check(reports, objects)
+        self.assertTrue(ok, detail)
+
+    def test_a_station_missing_from_the_worker_fails(self):
+        reports = [self.report(s) for s in STATION_NAMES]
+        objects = {s: [s] for s in STATION_NAMES[:5]}
+        ok, detail = self.run_check(reports, objects)
+        self.assertFalse(ok, detail)
+        self.assertIn("fen", detail)
+
+    def test_a_station_key_in_the_wrong_object_fails(self):
+        objects = {s: [s] for s in STATION_NAMES[:5]} | {"drill": ["fen"]}
+        ok, detail = self.run_check([], objects)
+        self.assertFalse(ok, detail)
+
+
+class PublishVerdict(unittest.TestCase):
+    """The judge of origin_publish_is_accepted, on its own."""
+
+    def test_both_wrong_tokens_must_be_refused(self):
+        objects = {s: [s] for s in STATION_NAMES}
+        ok, _ = act4_estuary.publish_verdict((200, 401, 200), STATION_NAMES, objects)
+        self.assertFalse(ok)
+        ok, _ = act4_estuary.publish_verdict((401, 401, 200), STATION_NAMES, objects)
+        self.assertTrue(ok)
+
+    def test_fewer_than_six_stations_fail(self):
+        objects = {s: [s] for s in STATION_NAMES}
+        ok, _ = act4_estuary.publish_verdict((401, 401, 200), STATION_NAMES[:5], objects)
+        self.assertFalse(ok)
+
+    def test_a_worker_that_does_not_answer_fails(self):
+        ok, _ = act4_estuary.publish_verdict((401, 401, 200), STATION_NAMES, None)
+        self.assertFalse(ok)
 
 
 class Skips(unittest.TestCase):

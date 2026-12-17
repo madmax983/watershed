@@ -31,6 +31,7 @@ MATRIX = "matrix.pitch_checks_passed"
 
 
 PITCH_CHECK = re.compile(r"check: `?([a-z0-9_]+\.[a-z0-9_]+)`?")
+SUBSTITUTE = re.compile(r"- (\d+(?:, \d+)*):")
 
 
 def load_checks() -> None:
@@ -51,13 +52,30 @@ def pitch_checks() -> dict[str, list[int]]:
     return named
 
 
+def pitch_substitutes(text: str | None = None) -> list[int]:
+    """The rows under "### Substitutes" in PITCH.md. Each one is a waiver."""
+    if text is None:
+        text = (core.ROOT / "PITCH.md").read_text()
+    rows: list[int] = []
+    inside = False
+    for line in text.splitlines():
+        if line.startswith("#"):
+            inside = line.strip() == "### Substitutes"
+            continue
+        found = SUBSTITUTE.match(line) if inside else None
+        if found:
+            rows += [int(n) for n in found.group(1).split(", ")]
+    return sorted(rows)
+
+
 def matrix_result(results: list[core.Result], full: bool,
                   selected: set[str] | None = None) -> core.Result:
     """R11: every check that PITCH.md names ran and passed.
 
     A named check that no stage registers always fails. In a full run every
     named check is judged. In a partial run, the named checks in `selected`
-    (or, with no `selected`, those that ran) are judged.
+    (or, with no `selected`, those that ran) are judged. A substitute row
+    (PITCH.md "### Substitutes") is reported as waived, not as checked.
     """
     load_checks()
     registered = {c.name for c in core.REGISTRY}
@@ -73,8 +91,11 @@ def matrix_result(results: list[core.Result], full: bool,
     if bad:
         return core.Result(MATRIX, "fail", "; ".join(bad))
     ran = sum(1 for n in named if n in status)
+    waived = sorted(set(pitch_substitutes()) & {r for rs in named.values() for r in rs})
+    listed = f" ({', '.join(map(str, waived))})" if waived else ""
     return core.Result(MATRIX, "pass",
-                       f"{rows} rows; {ran} of {len(named)} named checks ran and passed")
+                       f"{rows} rows: {rows - len(waived)} checked, {len(waived)} waived{listed}; "
+                       f"{ran} of {len(named)} named checks ran and passed")
 
 
 def read_results(path: Path) -> list[core.Result]:

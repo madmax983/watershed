@@ -10,21 +10,31 @@ from .core import (ROOT, SKIP, TARGET, autumn, check, free_port, http, run, unix
                    watch_output)
 
 MEMBERS = 8  # six stations, the standby and the confluence
+STATION_VIEWS = 6  # the stations that serve /basin
 
 
 def _stations(basin) -> dict[str, dict]:
     return basin.report()["stations"]
 
 
-def _station_views(basin) -> dict[str, dict]:
-    """Each station's own /basin view, read over its Unix socket."""
+def _member_views(basin, standby: bool = False) -> dict[str, dict]:
+    """Each station's own /basin view (and the standby's), over its Unix socket.
+
+    A member that does not answer 200 has no entry.
+    """
+    skip = {"stranger"} if standby else {"stranger", "standby"}
     views = {}
     for name, entry in basin.plan().items():
-        if entry.get("socket") and name not in ("standby", "stranger"):
+        if entry.get("socket") and name not in skip:
             status, _, body = unix_http(entry["socket"], "GET", "/basin")
             if status == 200:
                 views[name] = json.loads(body)
     return views
+
+
+def _station_views(basin) -> dict[str, dict]:
+    """Each station's own /basin view, read over its Unix socket."""
+    return _member_views(basin)
 
 
 @check("act2", "console_shows_six_stations_and_standby", needs_basin=True)
@@ -69,7 +79,8 @@ def every_member_sees_eight(ctx):
 
     def all_eight():
         views = _station_views(basin)
-        return len(views) == 6 and all(len(v["members"]) == MEMBERS for v in views.values())
+        return len(views) == STATION_VIEWS and all(len(v["members"]) == MEMBERS
+                                                   for v in views.values())
 
     ok = wait_for("eight members everywhere", all_eight, 90)
     return ok, {k: len(v["members"]) for k, v in _station_views(basin).items()}
@@ -98,10 +109,34 @@ def total_converges(ctx):
 
     def converged():
         totals = set(sample().values())
-        return len(seen) == 6 and len(totals) == 1 and min(totals) > before
+        return len(seen) == STATION_VIEWS and len(totals) == 1 and min(totals) > before
 
     ok = wait_for("one total", converged, 60) and not decreased
     return ok, f"before={before} totals={seen} decreased={decreased}"
+
+
+def _node(member: str) -> str:
+    """The node id of a member row "<cluster node id> <status>"."""
+    return member.split(" ", 1)[0]
+
+
+def stranger_verdict(report: dict, views: dict[str, dict]) -> tuple[bool, str]:
+    """R2, I-1: judge the stranger from every member's side.
+
+    Each member with a log counts a refusal. The six stations, the standby
+    and the confluence each see eight members, and none of them is the
+    stranger (its node id is "stranger").
+    """
+    counts = report.get("refusals", {})
+    refused = (bool(report.get("stranger_running")) and len(counts) == MEMBERS - 1
+               and all(n > 0 for n in counts.values()))
+    seen = {**views, "confluence": {"members": report.get("members", [])}}
+    leaked = sorted(n for n, v in seen.items() if any(_node(m) == "stranger" for m in v["members"]))
+    sizes = {n: len(v["members"]) for n, v in seen.items()}
+    answered = len(views) == STATION_VIEWS + 1 and "standby" in views
+    eight = all(n == MEMBERS for n in sizes.values())
+    return (refused and answered and eight and not leaked,
+            f"refusals={counts} leaked={leaked} members={sizes} answered={sorted(views)}")
 
 
 @check("act2", "stranger_is_refused_and_counted", needs_basin=True)
@@ -112,21 +147,12 @@ def stranger_refused(ctx):
     if status != 200:
         return False, f"/console/stranger answered {status}"
 
-    def every_member_refused() -> bool:
-        report = basin.report()
-        counts = report["refusals"]
-        return (report["stranger_running"] and len(counts) == MEMBERS - 1
-                and all(n > 0 for n in counts.values()))
+    def judged() -> tuple[bool, str]:
+        return stranger_verdict(basin.report(), _member_views(basin, standby=True))
 
-    ok = wait_for("a counted refusal on every member", every_member_refused, 60)
-    views = _station_views(basin)
-    # A member row is "<cluster node id> <status>"; the stranger's node id is "stranger".
-    leaked = [n for n, v in views.items() if any(m.split(" ", 1)[0] == "stranger"
-                                                  for m in v["members"])]
-    sizes = {n: len(v["members"]) for n, v in views.items()}
-    eight = bool(sizes) and all(n == MEMBERS for n in sizes.values())
-    return ok and eight and not leaked, (f"refusals={basin.report()['refusals']} "
-                                         f"leaked={leaked} members={sizes}")
+    ok = wait_for("a counted refusal and eight members on every member", lambda: judged()[0], 60)
+    verdict, detail = judged()
+    return ok and verdict, detail
 
 
 CLIENT_GATE = "is not a peer this app named"

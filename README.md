@@ -23,9 +23,9 @@ the standby and (on request) a stranger. The console controls are rain, kill,
 freeze, thaw, restart, flood, takeover, giveback and the stranger.
 
 A takeover works for any station. The supervisor points each upstream
-station at the standby, and back to the station after the giveback. The
-console does not show the takeover control while the standby serves another
-station.
+station at the standby, and back to the station after the giveback. While
+the standby serves a station, the other takeover buttons are disabled and the
+console says which station the standby serves.
 
 ## Access
 
@@ -129,7 +129,8 @@ python3 -m tools.drill --stage act2
 
 It writes `target/drill/results.json` (or the file that `--out` names). Its
 last check fails if a check that `PITCH.md` names is not registered, or did
-not pass. `python3 -m tools.drill --merge A.json B.json` judges the matrix
+not pass. It reports the substitute rows (10 and 18) as waived, not as
+checked. `python3 -m tools.drill --merge A.json B.json` judges the matrix
 over two partial runs. `verify.sh` writes `target/drill/results-main.json`
 (step 6) and `target/drill/results-act4do.json` (step 7), then merges them
 into `target/drill/results.json` and judges the full matrix (step 7, R11).

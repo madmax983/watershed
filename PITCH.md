@@ -16,6 +16,7 @@ act shows one failure and the check that sees it.
 
 Run it: `./verify.sh` (all steps) or `python3 -m tools.drill` (the drill only).
 Step 7 of `verify.sh` judges the table below over both drill runs (R11).
+It reports the substitute rows as waived, not as checked.
 
 ## Coverage
 
@@ -93,7 +94,8 @@ waiver is not a pass. `verify.sh` runs the drill two times: step 6 writes
 
 ## Partial checks
 
-These rows pass, but one part of the entry has no runtime check here.
+These rows have a drill check, but part of the entry has no runtime check
+here. A substitute is not a pass: the drill reports it as waived.
 
 ### Substitutes
 
