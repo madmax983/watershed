@@ -50,7 +50,7 @@ def who_may_call_and_sign_off(ctx):
 @check("act7", "round_one_input_required")
 def round_one(ctx):
     return cargo_test(ctx, PKG, TEST).require([
-        "calibrate::round_one_asks_for_the_offset_and_the_sign_off",
+        "calibrate::round_one_asks_for_the_offset_and_round_two_for_the_sign_off",
         "calibrate::a_form_only_client_gets_a_tool_error_with_the_sign_off_link",
     ], "entry 8, R10")
 
@@ -72,6 +72,7 @@ def replay_refused(ctx):
         "calibrate::a_replay_by_another_caller_is_refused",
         "calibrate::a_replay_into_another_tool_is_refused",
         "calibrate::a_replay_with_other_arguments_is_refused",
+        "calibrate::an_offset_that_changes_after_the_sign_off_is_refused",
         "calibrate::a_replay_after_the_expiry_is_refused",
         "calibrate::a_replay_at_the_last_second_of_the_ttl_completes",
         "calibrate::a_tampered_state_is_refused",
@@ -211,6 +212,16 @@ def _drill(a: Reader, b: Reader, ada_token: str, mallory_token: str, desk_key: s
         return False, f"round 1 did not pause: {first}"
     modes = {k: v["params"]["mode"] for k, v in result["inputRequests"].items()}
     steps.append(f"round 1: input_required {modes}")
+    if "sign_off" in result["inputRequests"]:
+        return False, "\n".join([*steps, "round 1 shows a sign-off URL before the offset"])
+    # Round 2: the desk holds the offset; only then is the sign-off URL shown.
+    second = a.call(ada, "calibrate_gauge", _args(200), _answers(result["requestState"]))
+    result = second.get("result", {})
+    if result.get("resultType") != "input_required" or "sign_off" not in result.get(
+            "inputRequests", {}):
+        return False, "\n".join([*steps, f"round 2 did not ask for the sign-off: {second}"])
+    modes = {k: v["params"]["mode"] for k, v in result["inputRequests"].items()}
+    steps.append(f"round 2: input_required {modes}")
     state = result["requestState"]
     url = result["inputRequests"]["sign_off"]["params"]["url"]
     path = url.removeprefix(f"http://{a.addr}")

@@ -122,7 +122,13 @@ must also be in `allowed_peers`. Check: `act2.call_to_unlisted_peer_fails`
 A named client is different: an `iroh://` URL in `[http.client.base_urls]`
 names its peer, so the client gate lets the call through
 (`http_client/client.rs` `names_iroh_peer`, `request.rs:703`). Check:
-`act2.base_urls_client_over_iroh` (PITCH row 20).
+`crates/watershed-confluence/tests/named_client.rs`
+`a_base_urls_alias_names_a_peer_that_allowed_peers_does_not_list`: the
+alias reaches a peer that `allowed_peers` leaves out, and an absolute
+`iroh://` URL to the same id fails with "is not a peer this app named". In
+the basin every member is also in `allowed_peers`, so
+`act2.base_urls_client_over_iroh` (PITCH row 20) shows the named call over
+iroh, not the gate effect.
 
 ### F-7. No server mode without a listener
 Autumn always binds HTTP. `[server] unix_socket` replaces the TCP bind, so a

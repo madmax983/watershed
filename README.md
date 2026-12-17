@@ -51,7 +51,8 @@ console says which station the standby serves.
   `WATERSHED_GAUGE_HYDROLOGISTS='name=key,...'` (desk keys for the sign-off
   page, also 16 or more characters). The two lists must not share a
   secret. With neither set, the process starts but refuses every tool call
-  and every sign-off.
+  and every sign-off. The sign-off page shows the offset and the corrected
+  stage. After the sign-off, the desk refuses other values.
 
 ## How it fits
 
