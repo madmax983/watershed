@@ -464,3 +464,42 @@ class GivebackVerdict(unittest.TestCase):
         ok, why = act3_drought.giveback_verdict(self.READY, {"broken": ["r1"]},
                                                 {"total": 26, "hydro_rows": 21})
         self.assertFalse(ok, why)
+
+
+class FarOrigin(unittest.TestCase):
+    """The R15 stand-in: a far link adds its delay, and the verdict is the probe's exit code."""
+
+    def test_the_link_adds_its_delay_and_keeps_the_bytes(self):
+        import http.server
+        import threading
+
+        from tools.drill import act4_far_origin
+
+        class Hello(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 (http.server API)
+                self.send_response(200)
+                self.send_header("Content-Length", "5")
+                self.end_headers()
+                self.wfile.write(b"hello")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hello)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        link = act4_far_origin.FarLink(("127.0.0.1", server.server_address[1]), 0.05)
+        try:
+            started = time.monotonic()
+            status, _, body = core.http("GET", link.addr, "/")
+            took = time.monotonic() - started
+        finally:
+            link.close()
+            server.shutdown()
+        self.assertEqual((status, body), (200, b"hello"))
+        self.assertGreaterEqual(took, 0.1)
+
+    def test_the_verdict_follows_the_exit_code(self):
+        from tools.drill import act4_far_origin
+
+        self.assertTrue(act4_far_origin.reduction_verdict(0, "median -80%")[0])
+        self.assertFalse(act4_far_origin.reduction_verdict(1, "reduction 10% below 50%")[0])
