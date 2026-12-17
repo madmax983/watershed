@@ -178,5 +178,19 @@ class CorsHeader(unittest.TestCase):
         self.assertNotIn("access-control-allow-origin", text.lower())
 
 
+class TakeoverWhileBusy(unittest.TestCase):
+    """The README tells what the console draws while the standby serves a station."""
+
+    def test_the_readme_says_the_other_takeovers_are_disabled(self):
+        panel = (core.ROOT / "crates" / "watershed-ui" / "src" / "components"
+                 / "coverage.rs").read_text()
+        self.assertIn('type="button" disabled', panel)
+        self.assertIn('"The standby serves "', panel)
+        readme = " ".join((core.ROOT / "README.md").read_text().split())
+        self.assertIn("the other takeover buttons are disabled", readme)
+        self.assertIn("says which station the standby serves", readme)
+        self.assertNotIn("does not show the takeover control", readme)
+
+
 if __name__ == "__main__":
     unittest.main()

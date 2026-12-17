@@ -478,6 +478,23 @@ def bundle_writes_worker(ctx):
     return ok, f"missing={missing} files={sorted(p.name for p in bundle.iterdir())}"
 
 
+def publish_verdict(statuses: tuple[int, int, int], stations, objects) -> tuple[bool, str]:
+    """Judge entry 34 by the worker's store, not by the target answer.
+
+    `statuses` are the answers to the target POST with no token, a wrong
+    token and the admin token. `objects` maps each worker object to its keys.
+    The confluence also syncs in the background, so the answer can omit a
+    station that the background sync sent first.
+    """
+    anonymous, wrong, status = statuses
+    held = objects or {}
+    missing = sorted(s for s in stations if s not in held.get(s, []))
+    ok = (anonymous == 401 and wrong == 401 and status == 200 and objects is not None
+          and len(stations) >= 6 and not missing)
+    return ok, (f"no_token={anonymous} wrong_token={wrong} status={status} "
+                f"stations={len(stations)} missing_from_worker={missing}")
+
+
 @check("act4do", "origin_publish_is_accepted", needs_basin=True)
 def origin_publish_accepted(ctx):
     """Entry 34: the confluence signs each station view; the worker takes each one."""
@@ -490,11 +507,12 @@ def origin_publish_accepted(ctx):
     wrong = basin.post("/api/edge/target", target, headers={ADMIN_HEADER: "wrong"})[0]
     status, _, body = basin.post("/api/edge/target", target,
                                  headers={ADMIN_HEADER: _seed(basin)["admin_token"]})
-    reports = json.loads(body) if status == 200 else []
-    taken = {r["shard"]: r["result"].get("Ok", {}).get("written") for r in reports}
-    ok = (anonymous == 401 and wrong == 401 and status == 200 and len(taken) >= 6
-          and all(n == 1 for n in taken.values()))
-    return ok, f"no_token={anonymous} wrong_token={wrong} status={status} written={taken}"
+    stations = sorted(basin.report()["stations"])
+    statuses = (anonymous, wrong, status)
+    wait_for("every station view in the worker",
+             lambda: publish_verdict(statuses, stations, worker.objects())[0], 30)
+    ok, detail = publish_verdict(statuses, stations, worker.objects())
+    return ok, f"{detail} answer={body[:300]!r}"
 
 
 @check("act4do", "publish_is_refused_with_a_wrong_hmac_or_a_stale_timestamp", needs_basin=True)
