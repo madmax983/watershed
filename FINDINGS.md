@@ -15,9 +15,9 @@ Kinds:
 
 Each Bug and Claim finding has an upstream issue draft in
 [`docs/upstream/`](docs/upstream/). The index there maps each finding to its
-draft. R12 asks for filed issues. None of the 24 drafts is filed: GitHub
-access in this build is scoped to the Watershed repository, and filing needs
-the maintainer's account on the Autumn tracker.
+draft and its issue. R12 asks for filed issues: 22 of the 24 drafts are filed
+on the Autumn tracker (autumn-foundation/autumn#4064 to #4085). F-18 and F-21
+became Notes, so their drafts are not filed.
 
 ## Summary
 
@@ -40,10 +40,10 @@ the maintainer's account on the Autumn tracker.
 | F-15 | Claim | 55 | `autumn doctor` does not check config values. |
 | F-16 | Note | 62 | `#[model]` needs direct `diesel` and `diesel-async` dependencies. |
 | F-17 | Note | 26 | Doctor warns about the UDP buffer for HTTP/3. |
-| F-18 | Bug | - | A plain `reqwest::Client::new()` panics in an Autumn app. |
+| F-18 | Note | - | A `reqwest` client with no TLS feature panics in an Autumn app. |
 | F-19 | Claim | 37 | The JavaScript host's 502 is plain text. |
 | F-20 | Design | 33, 34 | The Rust edge node has no identity, publish or store. |
-| F-21 | Claim | 34 | autumn-web and autumn-edge 0.12.0 have no Rust publisher for the signed publish route. |
+| F-21 | Note | 34 | The Rust publisher is in `autumn-plugin-cloudflare`, not in `autumn-web`. |
 | F-22 | Note | 36 | `edge ttfb` diverges on CORS unless the node copies the header. |
 | F-23 | Note | 35 | `autumn build` needs an origin binary in the edge crate. |
 | F-24 | Note | 35 | `edge_routes!` needs module paths. |
@@ -189,14 +189,17 @@ list both.
 HTTP/3 works. Alt-Svc is sent on TCP answers only. On this host, doctor
 gives `http3 = warn` because `net.core.rmem_max` is 4194304, under 7500000.
 
-### F-18. A plain `reqwest::Client::new()` panics in an Autumn app
+### F-18. A `reqwest` client with no TLS feature panics in an Autumn app
 autumn-web turns on reqwest `rustls-no-provider` (`Cargo.toml:1270-1278`).
-reqwest then panics with "No rustls crypto provider is configured". Use
-`autumn_web::http::Client`. The panic is in
-`reqwest-0.13.5/src/async_impl/client.rs:2502`. The plugin's `EdgePublisher`
-uses `autumn_web::http::Client`. The publish tests in
-`crates/watershed-confluence/tests/edge_publish.rs` and `edge_sync.rs` guard
-the fix. No test shows the panic.
+A `reqwest` client of the app with no TLS feature then panics with "No
+rustls crypto provider is configured"
+(`reqwest-0.13.5/src/async_impl/client.rs:2500-2510`). A `reqwest` with its
+default features does not panic. Autumn documents this
+(`docs/migrations/0.10.0.md`, "An app that builds its own `reqwest` client
+with no TLS feature"), so it is a Note, not a Bug, and gets no upstream
+issue. Use `autumn_web::http::Client`. The plugin's `EdgePublisher` uses it,
+and the publish tests in `crates/watershed-confluence/tests/edge_publish.rs`
+and `edge_sync.rs` send through it.
 
 ### F-19. The JavaScript host's 502 is plain text
 Entry 37 holds on the Rust node only (`autumn-edge/src/node.rs:476-528`). The
@@ -207,19 +210,19 @@ JavaScript host answers `bad gateway\n` for every client. Checks:
 `autumn edge serve` has no `--identity` option, no publish route and no
 Durable Object store. Those exist only in the JavaScript host (ADR-0004).
 
-### F-21. autumn-web and autumn-edge 0.12.0 have no Rust publisher for the signed publish route
-The signature header `x-autumn-edge-signature` occurs in one file of
-`autumn-web-0.12.0/` and `autumn-edge-0.12.0/`: the receiver,
-`autumn-edge-0.12.0/js/autumn-edge-host.mjs:1025` and `:1237`. No Rust
-source in either crate signs or sends a publish batch
-(`grep -rln x-autumn-edge-signature autumn-web-0.12.0 autumn-edge-0.12.0`).
-The publisher is in `autumn-plugin-cloudflare` 0.4 (`EdgePublisher`,
-`autumn-plugin-cloudflare-0.4.0/src/publish.rs:174`, plugin ADR 0002).
-Watershed uses it since ADR-0006. Before, the app signed
-`v1=hex(HMAC-SHA256(ts + "." + body))` itself.
-`crates/watershed-confluence/tests/edge_publish.rs` shows that the plugin
-publisher matches the JS host's recipe; it is not evidence for the
-absence.
+### F-21. The Rust publisher is in `autumn-plugin-cloudflare`, not in `autumn-web`
+Autumn ADR-0058 (decision 6) puts the publisher in `autumn-plugin-cloudflare`.
+The guide (`docs/guide/edge.md`, the publish route) gives the signing recipe:
+`v1=hex(HMAC-SHA256(ts + "." + body))`. In `autumn-web-0.12.0/` and
+`autumn-edge-0.12.0/`, `x-autumn-edge-signature` occurs only in the
+receiver, `autumn-edge-0.12.0/js/autumn-edge-host.mjs:1025` and `:1237`.
+The plugin's `EdgePublisher` and `EdgeSessionStore` came for autumn-web 0.12
+in plugin 0.4.0 (crates.io, 2026-12-17;
+`autumn-plugin-cloudflare-0.4.0/src/publish.rs:174`). Watershed signed the
+batch itself before ADR-0006 and uses the plugin now.
+`crates/watershed-confluence/tests/edge_publish.rs` shows that the plugin's
+wire format matches the JS host's recipe. This was a Claim; it is a Note
+now, with no upstream issue.
 
 ### F-22. `edge ttfb` diverges on CORS unless the node copies the header
 The node's start-up probe copies security and CSP headers, not CORS.
