@@ -43,7 +43,7 @@ the maintainer's account on the Autumn tracker.
 | F-18 | Bug | - | A plain `reqwest::Client::new()` panics in an Autumn app. |
 | F-19 | Claim | 37 | The JavaScript host's 502 is plain text. |
 | F-20 | Design | 33, 34 | The Rust edge node has no identity, publish or store. |
-| F-21 | Claim | 34 | Autumn has no Rust publisher for the signed publish route. |
+| F-21 | Claim | 34 | autumn-web and autumn-edge 0.12.0 have no Rust publisher for the signed publish route. |
 | F-22 | Note | 36 | `edge ttfb` diverges on CORS unless the node copies the header. |
 | F-23 | Note | 35 | `autumn build` needs an origin binary in the edge crate. |
 | F-24 | Note | 35 | `edge_routes!` needs module paths. |
@@ -193,9 +193,10 @@ gives `http3 = warn` because `net.core.rmem_max` is 4194304, under 7500000.
 autumn-web turns on reqwest `rustls-no-provider` (`Cargo.toml:1270-1278`).
 reqwest then panics with "No rustls crypto provider is configured". Use
 `autumn_web::http::Client`. The panic is in
-`reqwest-0.13.5/src/async_impl/client.rs:2502`. The publisher send tests in
-`crates/watershed-confluence/tests/edge_publish.rs` use
-`autumn_web::http::Client`. They guard the fix. No test shows the panic.
+`reqwest-0.13.5/src/async_impl/client.rs:2502`. The plugin's `EdgePublisher`
+uses `autumn_web::http::Client`. The publish tests in
+`crates/watershed-confluence/tests/edge_publish.rs` and `edge_sync.rs` guard
+the fix. No test shows the panic.
 
 ### F-19. The JavaScript host's 502 is plain text
 Entry 37 holds on the Rust node only (`autumn-edge/src/node.rs:476-528`). The
@@ -206,9 +207,19 @@ JavaScript host answers `bad gateway\n` for every client. Checks:
 `autumn edge serve` has no `--identity` option, no publish route and no
 Durable Object store. Those exist only in the JavaScript host (ADR-0004).
 
-### F-21. Autumn has no Rust publisher for the signed publish route
-The app signs `v1=hex(HMAC-SHA256(ts + "." + body))` itself:
-`crates/watershed-confluence/src/edge/publish.rs`.
+### F-21. autumn-web and autumn-edge 0.12.0 have no Rust publisher for the signed publish route
+The signature header `x-autumn-edge-signature` occurs in one file of
+`autumn-web-0.12.0/` and `autumn-edge-0.12.0/`: the receiver,
+`autumn-edge-0.12.0/js/autumn-edge-host.mjs:1025` and `:1237`. No Rust
+source in either crate signs or sends a publish batch
+(`grep -rln x-autumn-edge-signature autumn-web-0.12.0 autumn-edge-0.12.0`).
+The publisher is in `autumn-plugin-cloudflare` 0.4 (`EdgePublisher`,
+`autumn-plugin-cloudflare-0.4.0/src/publish.rs:174`, plugin ADR 0002).
+Watershed uses it since ADR-0006. Before, the app signed
+`v1=hex(HMAC-SHA256(ts + "." + body))` itself.
+`crates/watershed-confluence/tests/edge_publish.rs` shows that the plugin
+publisher matches the JS host's recipe; it is not evidence for the
+absence.
 
 ### F-22. `edge ttfb` diverges on CORS unless the node copies the header
 The node's start-up probe copies security and CSP headers, not CORS.

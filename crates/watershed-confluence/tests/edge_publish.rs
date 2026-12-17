@@ -1,212 +1,113 @@
-//! The signed publish to the edge store (changelog entry 34).
+//! Wire compatibility of the plugin's publish with the JS host (changelog
+//! entry 34, F-21).
 //!
-//! The vectors come from Python's `hmac` and `hashlib`, not from this crate.
+//! The fake Worker checks each request with the JS host's recipe, written
+//! here with `hmac` and `sha2`, not with the plugin: the timestamp header
+//! is within five minutes of now, and the signature header is `v1=` and
+//! the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret.
 #![allow(clippy::expect_used, reason = "tests")]
+
+mod edge_common;
 
 use std::sync::{Arc, Mutex};
 
 use autumn_web::reexports::axum;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use watershed_confluence::edge::publish::{
-    PUBLISH_PATH, PublishBatch, PublishEntry, PublishError, PublishTarget, Shard, ShardError,
-    sign_batch, signature,
-};
+use base64::Engine as _;
+use edge_common::{SECRET, sample_view};
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::Sha256;
+use watershed_confluence::edge::target::EdgeTarget;
+use watershed_confluence::edge::{Edge, now_secs};
 
-const SECRET: &[u8] = b"edge-secret";
-const NOW: u64 = 1_765_290_000;
+/// The longest clock skew the JS host takes, in seconds.
+const MAX_SKEW: u64 = 300;
 
-#[test]
-fn the_signature_is_v1_and_the_hex_hmac_of_ts_dot_body() {
-    assert_eq!(
-        signature(SECRET, NOW, br#"{"a":1}"#),
-        "v1=cadd6aa8b5e2ddbc54c0411bfaef3651d9b718a243166c4a16d1f10847c38b57"
-    );
-}
-
-#[test]
-fn another_secret_or_time_gives_another_signature() {
-    let good = signature(SECRET, NOW, b"{}");
-    assert_ne!(signature(b"other", NOW, b"{}"), good);
-    assert_ne!(signature(SECRET, NOW + 1, b"{}"), good);
-    assert_ne!(signature(SECRET, NOW, b"{ }"), good);
-}
-
-#[test]
-fn a_shard_is_a_lower_case_name_of_at_most_128_bytes() {
-    assert!(Shard::new("alder").is_ok());
-    assert!(Shard::new("me").is_ok());
-    assert!(Shard::new("a".repeat(128)).is_ok());
-    assert_eq!(Shard::new(""), Err(ShardError::Length(0)));
-    assert_eq!(Shard::new("a".repeat(129)), Err(ShardError::Length(129)));
-    assert!(matches!(
-        Shard::new("Alder"),
-        Err(ShardError::Character('A'))
-    ));
-    assert!(matches!(Shard::new("-x"), Err(ShardError::Start)));
-    assert!(matches!(Shard::new("a.b"), Err(ShardError::Character('.'))));
-}
-
-#[test]
-fn the_batch_body_has_the_shape_the_js_host_reads() {
-    let batch = PublishBatch {
-        shard: Shard::new("alder").expect("shard"),
-        version: 7,
-        entries: vec![
-            PublishEntry::put("alder", br#"{"slug":"alder"}"#.to_vec()),
-            PublishEntry::delete("gone"),
-        ],
-    };
-    let json: serde_json::Value =
-        serde_json::from_slice(&batch.to_body().expect("body")).expect("json");
-    assert_eq!(
-        json,
-        serde_json::json!({
-            "shard": "alder",
-            "version": 7,
-            "entries": [
-                {"key": "alder", "value_b64": "eyJzbHVnIjoiYWxkZXIifQ=="},
-                {"key": "gone", "value_b64": null},
-            ],
-        })
-    );
-}
-
-#[test]
-fn a_signed_batch_signs_its_own_body() {
-    let batch = PublishBatch {
-        shard: Shard::new("alder").expect("shard"),
-        version: 1,
-        entries: vec![PublishEntry::put("k", b"v".to_vec())],
-    };
-    let signed = sign_batch(SECRET, &batch, NOW).expect("signed");
-    assert_eq!(signed.timestamp, NOW);
-    assert_eq!(signed.signature, signature(SECRET, NOW, &signed.body));
-}
-
-#[test]
-fn a_target_is_a_scheme_a_host_and_a_port_only() {
-    for bad in [
-        "http://evil.example/x?",
-        "http://evil.example/path",
-        "http://evil.example#frag",
-        "http://user@127.0.0.1:9",
-        "http://127.0.0.1:99999",
-        "http://127.0.0.1:",
-        "http://[::1]junk",
-        "http://",
-        "http:// spaced",
-    ] {
-        assert!(PublishTarget::new(bad, "s").is_err(), "{bad}");
-    }
-    let v6 = PublishTarget::new("http://[::1]:8787", "s").expect("v6");
-    assert_eq!(v6.host(), "::1");
-    assert!(v6.is_loopback());
-    let named = PublishTarget::new("https://Edge.Example", "s").expect("named");
-    assert_eq!(named.host(), "edge.example");
-    assert!(!named.is_loopback());
-    assert!(
-        PublishTarget::new("http://localhost:9", "s")
-            .expect("local")
-            .is_loopback()
-    );
-    assert!(
-        !PublishTarget::new("http://127.0.0.1.evil.example", "s")
-            .expect("evil")
-            .is_loopback()
-    );
-}
-
-#[test]
-fn a_target_needs_an_http_url_and_a_secret() {
-    assert!(PublishTarget::new("http://127.0.0.1:8787", "s").is_ok());
-    assert!(PublishTarget::new("ftp://x", "s").is_err());
-    assert!(PublishTarget::new("http://127.0.0.1:8787", "").is_err());
-    let target = PublishTarget::new("http://127.0.0.1:8787/", "s").expect("target");
-    assert_eq!(target.url(), "http://127.0.0.1:8787/__autumn/edge/publish");
-}
-
-/// One request the test edge saw: headers and body.
-type Request = (HeaderMap, Vec<u8>);
-
-/// What the test edge saw.
+/// The decoded bodies of the batches that passed the check.
 #[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<Request>>>);
+struct Taken(Arc<Mutex<Vec<serde_json::Value>>>);
 
-async fn record(
-    State(seen): State<(Seen, StatusCode)>,
+fn verified(headers: &HeaderMap, body: &[u8]) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let (Some(ts), Some(sig)) = (
+        header("x-autumn-edge-timestamp"),
+        header("x-autumn-edge-signature"),
+    ) else {
+        return false;
+    };
+    let Ok(time) = ts.parse::<u64>() else {
+        return false;
+    };
+    if time.abs_diff(now_secs()) > MAX_SKEW {
+        return false;
+    }
+    let Some(hex_mac) = sig.strip_prefix("v1=") else {
+        return false;
+    };
+    let Ok(mac_bytes) = hex::decode(hex_mac) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).expect("key");
+    mac.update(ts.as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    mac.verify_slice(&mac_bytes).is_ok()
+}
+
+async fn worker(
+    State(taken): State<Taken>,
     headers: HeaderMap,
     body: axum::body::Bytes,
-) -> (StatusCode, &'static str) {
-    seen.0
-        .0
-        .lock()
-        .expect("lock")
-        .push((headers, body.to_vec()));
-    (seen.1, r#"{"written":1,"stale":0}"#)
+) -> (StatusCode, String) {
+    if !verified(&headers, &body) {
+        return (StatusCode::UNAUTHORIZED, "bad signature\n".into());
+    }
+    let batch: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    let n = batch["entries"].as_array().map_or(0, Vec::len);
+    taken.0.lock().expect("lock").push(batch);
+    (StatusCode::OK, format!(r#"{{"written":{n},"stale":0}}"#))
 }
 
-async fn edge_answering(status: StatusCode) -> (String, Seen) {
-    let seen = Seen::default();
+#[tokio::test]
+async fn the_plugin_publish_matches_the_js_host_recipe() {
+    let taken = Taken::default();
     let router = axum::Router::new()
-        .route(PUBLISH_PATH, axum::routing::post(record))
-        .with_state((seen.clone(), status));
+        .route(
+            autumn_plugin_cloudflare::PUBLISH_PATH,
+            axum::routing::post(worker),
+        )
+        .with_state(taken.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
-    let addr = listener.local_addr().expect("addr");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
     tokio::spawn(async move {
         axum::serve(listener, router).await.expect("serve");
     });
-    (format!("http://{addr}"), seen)
-}
 
-fn one_entry() -> PublishBatch {
-    PublishBatch {
-        shard: Shard::new("alder").expect("shard"),
-        version: 3,
-        entries: vec![PublishEntry::put("alder", b"{}".to_vec())],
-    }
-}
+    // A wrong secret fails the check.
+    let edge = Edge::default();
+    assert!(edge.put_view(&sample_view("alder")));
+    edge.set_target(EdgeTarget::new(&url, "not-the-secret-0000").expect("target"));
+    let reports = edge.sync().await;
+    assert!(reports.iter().all(|r| r.result.is_err()), "{reports:?}");
+    assert!(taken.0.lock().expect("lock").is_empty());
 
-#[tokio::test]
-async fn send_posts_the_signed_headers_and_reads_the_receipt() {
-    let (base, seen) = edge_answering(StatusCode::OK).await;
-    let target = PublishTarget::new(&base, "edge-secret").expect("target");
-    let receipt = target.send(&one_entry(), NOW).await.expect("sent");
-    assert_eq!((receipt.written, receipt.stale), (1, 0));
-    let (headers, body) = seen
-        .0
-        .lock()
-        .expect("lock")
-        .first()
-        .cloned()
-        .expect("one request");
-    assert_eq!(headers["x-autumn-edge-timestamp"], NOW.to_string().as_str());
-    assert_eq!(
-        headers["x-autumn-edge-signature"],
-        signature(SECRET, NOW, &body).as_str()
-    );
-}
-
-#[tokio::test]
-async fn a_refused_publish_is_an_error_with_the_status() {
-    let (base, _) = edge_answering(StatusCode::UNAUTHORIZED).await;
-    let target = PublishTarget::new(&base, "edge-secret").expect("target");
-    let err = target.send(&one_entry(), NOW).await.expect_err("refused");
-    assert!(
-        matches!(err, PublishError::Refused { status: 401, .. }),
-        "{err}"
-    );
-}
-
-#[tokio::test]
-async fn an_edge_that_does_not_answer_is_an_error() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("port")
-        .port();
-    let target = PublishTarget::new(&format!("http://127.0.0.1:{port}"), "s").expect("target");
-    let err = target.send(&one_entry(), NOW).await.expect_err("down");
-    assert!(matches!(err, PublishError::Http(_)), "{err}");
+    // The right secret passes, and the body decodes as the JS host reads it.
+    edge.set_target(EdgeTarget::new(&url, SECRET).expect("target"));
+    let reports = edge.sync().await;
+    assert!(reports.iter().all(|r| r.result.is_ok()), "{reports:?}");
+    let batches = taken.0.lock().expect("lock").clone();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    let batch = &batches[0];
+    assert_eq!(batch["shard"], "alder");
+    assert!(batch["version"].as_u64().is_some_and(|v| v > 0));
+    let entries = batch["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["key"], "alder");
+    let value = base64::engine::general_purpose::STANDARD
+        .decode(entries[0]["value_b64"].as_str().expect("base64 text"))
+        .expect("base64");
+    assert_eq!(value, sample_view("alder").to_json().into_bytes());
 }

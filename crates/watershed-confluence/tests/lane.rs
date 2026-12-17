@@ -20,6 +20,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use autumn_plugin_cloudflare::SESSION_KEY_PREFIX;
 use autumn_web::edge::conformance::{Verdict, compare_capsule};
 use autumn_web::edge::ui::EdgeAssets;
 use autumn_web::edge::wire::{GuestFrame, HostFrame, from_line, to_line};
@@ -27,11 +28,12 @@ use autumn_web::edge::{
     EdgeCapability, EdgeIdentity, EdgeRequest, EdgeResponse, EdgeRole, EdgeUserId,
     FallthroughReason, serve_io_with_assets,
 };
+use autumn_web::session::SessionStore as _;
 use autumn_web::test::TestClient;
 use edge_common::{origin, sample_view};
 use proptest::prelude::*;
-use watershed_confluence::edge::Edge;
-use watershed_confluence::edge::session::{SESSION_KEY_PREFIX, SessionRecord};
+use watershed_confluence::edge::sessions::{EXPIRES_KEY, ROLES_KEY, USER_KEY};
+use watershed_confluence::edge::{Edge, now_secs};
 
 // ── the edge lane: the capsule runtime and a host for it ─────────────
 
@@ -196,15 +198,19 @@ impl Lanes {
     }
 
     /// A live session at the origin for `user`, as a cookie.
-    fn session_cookie(&self, user: &str) -> String {
+    async fn session_cookie(&self, user: &str) -> String {
         let n = {
             let mut n = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
             *n += 1;
             *n
         };
         let id = format!("00000000-0000-4000-8000-{n:012}");
-        let record = SessionRecord::new(user, vec!["reader".into()], u64::MAX / 2);
-        let _ = self.edge.sign_in(&id, &record);
+        let data = std::collections::HashMap::from([
+            (USER_KEY.to_owned(), user.to_owned()),
+            (ROLES_KEY.to_owned(), "reader".to_owned()),
+            (EXPIRES_KEY.to_owned(), (now_secs() + 3600).to_string()),
+        ]);
+        self.edge.sessions().save(&id, data).await.expect("save");
         format!("autumn.sid={id}")
     }
 
@@ -221,7 +227,7 @@ impl Lanes {
             req = req.header(name, value);
         }
         if let Some(user) = &case.reader {
-            req = req.header("cookie", &self.session_cookie(user));
+            req = req.header("cookie", &self.session_cookie(user).await);
         }
         let res = req.send().await;
         EdgeResponse {

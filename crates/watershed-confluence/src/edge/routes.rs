@@ -11,9 +11,11 @@ use autumn_web::reexports::axum::http::HeaderMap;
 use basin::ids::StationSlug;
 use serde::Deserialize;
 
-use super::publish::PublishTarget;
-use super::session::SessionRecord;
-use super::{PublishReport, SESSION_TTL, edge, now_secs};
+use super::sessions::{
+    EXPIRES_KEY, READER_ROLE, ROLES_KEY, SESSION_SHARD, SESSION_TTL, SHARD_KEY, USER_KEY,
+};
+use super::target::EdgeTarget;
+use super::{PublishReport, edge, now_secs};
 
 /// The longest reader name.
 pub const USER_MAX_LEN: usize = 64;
@@ -37,15 +39,17 @@ pub async fn api_edge_kv(
 /// A publish target: the edge host and its secret.
 #[derive(Debug, Deserialize)]
 pub struct TargetRequest {
-    /// The edge host, `http://host:port`.
+    /// The edge host: `https://host[:port]`, or `http` on loopback.
     pub url: String,
-    /// The publish secret.
+    /// The publish secret, 16 bytes or more.
     pub secret: String,
 }
 
-/// Set the publish target, then publish every view to it. The caller sends
-/// the admin token in [`ADMIN_HEADER`]. The target is a loopback host or a
-/// host in `WATERSHED_EDGE_HOSTS`.
+/// Set the publish target, then publish every view to it.
+///
+/// The next session save publishes to it too. The caller sends the admin
+/// token in [`ADMIN_HEADER`]. The target is `https`, or `http` on loopback,
+/// and its host is loopback or in `WATERSHED_EDGE_HOSTS`.
 ///
 /// # Errors
 ///
@@ -68,11 +72,10 @@ pub async fn api_edge_target(
             "send the admin token of the edge seed file in `{ADMIN_HEADER}`"
         )));
     }
-    let target = PublishTarget::new(&req.url, &req.secret)
+    let target = EdgeTarget::new(&req.url, &req.secret)
         .map_err(|e| AutumnError::unprocessable_msg(e.to_string()))?;
-    edge.check_target_host(&target)
+    edge.set_checked_target(target)
         .map_err(|e| AutumnError::unprocessable_msg(e.to_string()))?;
-    edge.set_target(target);
     Ok(Json(edge.sync().await))
 }
 
@@ -101,18 +104,23 @@ fn cross_site(headers: &HeaderMap) -> bool {
 }
 
 /// Sign the seeded reader in: check the password, give the session a new
-/// id, store its record, and publish the record to the edge store. Then go
-/// to the reader page.
+/// id, and put the reader, the role, the shard and the expiry in it. Then
+/// go to the reader page.
 ///
-/// A publish that fails is sent again on the next sync.
+/// The session store publishes the record on save, when a target is set.
+/// A failed or timed-out publish is logged; the edge then sends the
+/// reader to the origin.
 ///
 /// The new id stops session fixation: a cookie set before sign-in never
-/// carries the claims. The record of the old id, if any, is removed.
+/// carries the claims. The rotation deletes the record of the old id. If
+/// that delete fails or times out, Autumn keeps the old session and
+/// answers 503. There is no sign-out route.
 ///
 /// # Errors
 ///
 /// 401 for a wrong name or password; 403 for a cross-site form; 422 for a
-/// bad name; 503 before the edge is installed.
+/// bad name; 503 before the edge is installed or when the edge refuses or
+/// does not answer the delete of the old record.
 #[post("/me/session")]
 #[public]
 pub async fn me_session(
@@ -137,19 +145,12 @@ pub async fn me_session(
             "wrong reader name or password",
         ));
     }
-    let old_id = session.id().await;
+    let expires_at = now_secs().saturating_add(SESSION_TTL.as_secs());
     session.rotate_id().await;
-    session.insert("user_id", form.user.clone()).await;
-    let id = session.id().await;
-    let record = SessionRecord::new(
-        form.user,
-        vec!["reader".to_owned()],
-        now_secs().saturating_add(SESSION_TTL.as_secs()),
-    );
-    let old_key = edge.sign_out(&old_id);
-    let key = edge.sign_in(&id, &record);
-    let keys: Vec<_> = old_key.into_iter().chain([key]).collect();
-    edge.sync_session_keys(&keys).await;
+    session.insert(USER_KEY, form.user).await;
+    session.insert(ROLES_KEY, READER_ROLE).await;
+    session.insert(SHARD_KEY, SESSION_SHARD).await;
+    session.insert(EXPIRES_KEY, expires_at.to_string()).await;
     Ok(Redirect::to(watershed_estuary::ME_PATH))
 }
 

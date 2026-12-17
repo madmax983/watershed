@@ -1,28 +1,345 @@
-//! The session record the origin publishes for the edge (changelog entry 33).
+//! Sessions for both lanes (changelog entry 33, ADR-0006).
 //!
-//! The JS host reads `session:<hex SHA-256 of the id>` and trusts a record
-//! only while `expires_at` is after now. The origin reads the same records
-//! with the same rules, so both lanes agree on who is signed in.
+//! A sign-in saves the reader in Autumn's session store. The plugin's
+//! `EdgeSessionStore` publishes the record to the `me` shard on save and a
+//! tombstone on rotation. The origin reads claims from the same store.
 #![allow(clippy::expect_used, reason = "tests")]
 
+mod edge_common;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
 use autumn_web::reexports::axum::http::{HeaderMap, HeaderValue, header};
-use watershed_confluence::edge::session::{
-    MAX_SESSION_RECORDS, SESSION_COOKIE, SessionRecord, SessionRecords, cookie_session_id,
-    session_key,
+use autumn_web::session::SessionStore as _;
+use edge_common::{
+    Answer, READER, SECRET, Seen, cookie_of, fake_edge, id_of, origin, seeded, sign_in,
 };
+use sha2::{Digest as _, Sha256};
+use watershed_confluence::edge::now_secs;
+use watershed_confluence::edge::sessions::{
+    EXPIRES_KEY, ROLES_KEY, SESSION_COOKIE, SESSION_PUBLISH_TIMEOUT, SESSION_SHARD, SESSION_TTL,
+    SHARD_KEY, USER_KEY, cookie_session_id,
+};
+use watershed_confluence::edge::target::EdgeTarget;
+
+/// The store key of session `id`, as the JS host computes it.
+fn key_of(id: &str) -> String {
+    format!("session:{}", hex::encode(Sha256::digest(id.as_bytes())))
+}
+
+fn session_batches(seen: &[Seen]) -> Vec<Seen> {
+    seen.iter()
+        .filter(|s| s.shard == SESSION_SHARD)
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sign_in_publishes_one_record_to_the_me_shard() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(target);
+    let client = origin(&edge);
+    let answer = sign_in(&client, None).await;
+    answer.assert_status(303);
+    let id = id_of(&cookie_of(&answer));
+
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].shard, SESSION_SHARD);
+    assert_eq!(seen[0].key, key_of(&id));
+    let record: serde_json::Value =
+        serde_json::from_slice(seen[0].value.as_deref().expect("a put")).expect("json");
+    assert_eq!(record["user_id"], READER);
+    assert_eq!(record["roles"], serde_json::json!(["reader"]));
+    let expires = record["expires_at"].as_u64().expect("expires_at");
+    let want = now_secs() + SESSION_TTL.as_secs();
+    assert!(expires.abs_diff(want) <= 5, "{expires} is not about {want}");
+    assert_eq!(record.as_object().map(serde_json::Map::len), Some(3));
+}
+
+#[tokio::test]
+async fn a_second_sign_in_rotates_the_id_and_deletes_the_old_record() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(target);
+    let client = origin(&edge);
+    let first = cookie_of(&sign_in(&client, None).await);
+    let second = sign_in(&client, Some(&first)).await;
+    second.assert_status(303);
+    let rotated = cookie_of(&second);
+    assert_ne!(id_of(&first), id_of(&rotated));
+
+    let seen = session_batches(&fake.seen());
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen[1].key, key_of(&id_of(&first)));
+    assert_eq!(seen[1].value, None, "a tombstone for the old key");
+    assert_eq!(seen[2].key, key_of(&id_of(&rotated)));
+    assert!(seen[2].value.is_some());
+    assert_eq!(fake.raw(&key_of(&id_of(&first))), None);
+    assert!(fake.raw(&key_of(&id_of(&rotated))).is_some());
+}
+
+#[tokio::test]
+async fn a_refused_tombstone_is_a_503_and_the_old_session_stays() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(target);
+    let client = origin(&edge);
+    let first = cookie_of(&sign_in(&client, None).await);
+
+    fake.answer(Answer::Refuse);
+    let second = sign_in(&client, Some(&first)).await;
+    second.assert_status(503);
+    assert!(second.header("set-cookie").is_none());
+
+    fake.answer(Answer::Take);
+    assert!(
+        fake.raw(&key_of(&id_of(&first))).is_some(),
+        "the edge keeps it"
+    );
+    let page = client
+        .get("/me/stations")
+        .header("cookie", &first)
+        .send()
+        .await;
+    page.assert_status(200);
+    page.assert_body_contains(&format!("<strong>{READER}</strong>"));
+}
+
+#[tokio::test]
+async fn with_no_target_a_sign_in_works_and_publishes_nothing() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    let client = origin(&edge);
+    let before = sign_in(&client, None).await;
+    before.assert_status(303);
+    client
+        .get("/me/stations")
+        .header("cookie", &cookie_of(&before))
+        .send()
+        .await
+        .assert_status(200);
+
+    edge.set_target(target);
+    let reports = edge.sync().await;
+    assert!(reports.iter().all(|r| r.shard != SESSION_SHARD));
+    assert!(
+        fake.seen().iter().all(|s| s.shard != SESSION_SHARD),
+        "a target does not send old sessions, also after a sync"
+    );
+    assert_eq!(fake.raw(&key_of(&id_of(&cookie_of(&before)))), None);
+    // The client sends its cookie again, so this sign-in also rotates the
+    // first session: a tombstone for its key, then the new record.
+    let after = cookie_of(&sign_in(&client, None).await);
+    let puts: Vec<_> = fake
+        .seen()
+        .into_iter()
+        .filter(|s| s.value.is_some())
+        .collect();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(puts[0].key, key_of(&id_of(&after)));
+}
+
+/// The `me` shard got no put: the edge has no record.
+fn no_record(fake: &edge_common::FakeEdge) -> bool {
+    fake.seen()
+        .iter()
+        .all(|s| s.shard != SESSION_SHARD || s.value.is_none())
+}
+
+#[tokio::test]
+async fn a_refused_record_is_logged_and_the_sign_in_still_works() {
+    for answer in [Answer::Refuse, Answer::Unavailable] {
+        let (target, fake) = fake_edge().await;
+        let edge = seeded();
+        edge.set_target(target);
+        let client = origin(&edge);
+        fake.answer(answer);
+        let signed = sign_in(&client, None).await;
+        signed.assert_status(303);
+        let cookie = cookie_of(&signed);
+        assert!(
+            !fake.requests().is_empty(),
+            "{answer:?}: a publish was sent"
+        );
+        assert!(no_record(&fake), "{answer:?}");
+        assert_eq!(fake.raw(&key_of(&id_of(&cookie))), None, "{answer:?}");
+        let page = client
+            .get("/me/stations")
+            .header("cookie", &cookie)
+            .send()
+            .await;
+        page.assert_status(200);
+        page.assert_body_contains(&format!("<strong>{READER}</strong>"));
+    }
+}
+
+#[tokio::test]
+async fn a_new_target_takes_the_next_session_save_and_the_old_one_gets_nothing() {
+    let (first, a) = fake_edge().await;
+    let (second, b) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(first);
+    let client = origin(&edge);
+    let old = cookie_of(&sign_in(&client, None).await);
+    let seen_by_a = a.seen().len();
+    assert_eq!(seen_by_a, 1);
+
+    edge.set_target(second);
+    let rotated = sign_in(&client, Some(&old)).await;
+    rotated.assert_status(303);
+    let new = cookie_of(&rotated);
+
+    assert_eq!(
+        a.seen().len(),
+        seen_by_a,
+        "the old target gets nothing more"
+    );
+    let seen = session_batches(&b.seen());
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].key, key_of(&id_of(&old)));
+    assert_eq!(seen[0].value, None, "a tombstone for the old key");
+    assert_eq!(seen[1].key, key_of(&id_of(&new)));
+    assert!(seen[1].value.is_some());
+}
+
+/// A loopback host that takes each connection and never answers.
+async fn silent_host() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let _open = stream;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn an_edge_host_that_never_answers_delays_a_sign_in_by_the_bound_only() {
+    let edge = seeded();
+    edge.set_target(EdgeTarget::new(&silent_host().await, SECRET).expect("target"));
+    let client = origin(&edge);
+    let most = SESSION_PUBLISH_TIMEOUT + Duration::from_secs(3);
+
+    let started = Instant::now();
+    let first = tokio::time::timeout(most, sign_in(&client, None))
+        .await
+        .expect("the record publish is bounded");
+    first.assert_status(303);
+    let cookie = cookie_of(&first);
+    client
+        .get("/me/stations")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .assert_status(200);
+
+    let second = tokio::time::timeout(most, sign_in(&client, Some(&cookie)))
+        .await
+        .expect("the tombstone publish is bounded");
+    second.assert_status(503);
+    assert!(second.header("set-cookie").is_none());
+    client
+        .get("/me/stations")
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .assert_status(200);
+    assert!(started.elapsed() < most * 2);
+}
+
+/// Two target changes at the same time: the session records go to the
+/// target that `Edge::target` reports.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_and_views_use_the_same_target_after_racing_changes() {
+    const RACERS: usize = 4;
+    const ROUNDS: usize = 300;
+    let mut fakes = Vec::new();
+    for _ in 0..RACERS {
+        fakes.push(edge_common::fake_edge_url().await);
+    }
+    let edge = seeded();
+    for round in 0..ROUNDS {
+        let barrier = Arc::new(Barrier::new(RACERS));
+        let racers: Vec<_> = fakes
+            .iter()
+            .map(|(url, _)| {
+                let edge = edge.clone();
+                let barrier = Arc::clone(&barrier);
+                let target = EdgeTarget::new(url, SECRET).expect("target");
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    edge.set_target(target);
+                })
+            })
+            .collect();
+        for racer in racers {
+            racer.join().expect("racer");
+        }
+        let id = format!("race-{round}");
+        let data = HashMap::from([
+            (USER_KEY.to_owned(), READER.to_owned()),
+            (SHARD_KEY.to_owned(), SESSION_SHARD.to_owned()),
+        ]);
+        edge.sessions().save(&id, data).await.expect("save");
+        let shown = edge.target().expect("a target").url().to_owned();
+        let holder: Vec<_> = fakes
+            .iter()
+            .filter(|(_, fake)| fake.raw(&key_of(&id)).is_some())
+            .map(|(url, _)| url.clone())
+            .collect();
+        assert_eq!(holder, vec![shown], "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn the_origin_gives_claims_for_a_live_session_only() {
+    let edge = seeded();
+    let client = origin(&edge);
+    let live = cookie_of(&sign_in(&client, None).await);
+    let page = client
+        .get("/me/stations")
+        .header("cookie", &live)
+        .send()
+        .await;
+    page.assert_status(200);
+    page.assert_body_contains(&format!("<strong>{READER}</strong>"));
+
+    client
+        .get("/me/stations")
+        .header("cookie", "autumn.sid=00000000-0000-4000-8000-000000000000")
+        .send()
+        .await
+        .assert_status(401);
+
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let data = HashMap::from([
+        (USER_KEY.to_owned(), READER.to_owned()),
+        (ROLES_KEY.to_owned(), "reader".to_owned()),
+        (EXPIRES_KEY.to_owned(), (now_secs() - 1).to_string()),
+    ]);
+    edge.sessions().save(id, data).await.expect("save");
+    client
+        .get("/me/stations")
+        .header("cookie", &format!("{SESSION_COOKIE}={id}"))
+        .send()
+        .await
+        .assert_status(401);
+}
 
 fn cookies(value: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(header::COOKIE, HeaderValue::from_str(value).expect("value"));
     headers
-}
-
-#[test]
-fn the_key_is_the_prefix_and_the_hex_sha256_of_the_id() {
-    assert_eq!(
-        session_key("abc").as_str(),
-        "session:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
 }
 
 #[test]
@@ -51,144 +368,4 @@ fn a_missing_twice_set_or_odd_cookie_gives_no_id() {
     assert_eq!(cookie_session_id(&cookies(&long)), None);
     let longest = format!("{SESSION_COOKIE}={}", "a".repeat(128));
     assert!(cookie_session_id(&cookies(&longest)).is_some());
-}
-
-#[test]
-fn a_record_serializes_as_the_js_host_reads_it() {
-    let record = SessionRecord::new("hydrologist-7", vec!["reader".into()], 1_800_000_000);
-    let json: serde_json::Value = serde_json::from_slice(&record.to_bytes()).expect("json");
-    assert_eq!(
-        json,
-        serde_json::json!({"user_id": "hydrologist-7", "roles": ["reader"], "expires_at": 1_800_000_000})
-    );
-}
-
-#[test]
-fn a_record_is_live_only_before_it_expires() {
-    let records = SessionRecords::default();
-    records.insert(
-        &session_key("abc"),
-        &SessionRecord::new("u", Vec::new(), 1000),
-    );
-    let live = records.identity("abc", 999).expect("live");
-    assert_eq!(live.user_id().as_str(), "u");
-    assert!(
-        records.identity("abc", 1000).is_none(),
-        "expires_at == now is dead"
-    );
-    assert!(records.identity("abc", 1001).is_none());
-    assert!(records.identity("other", 1).is_none());
-}
-
-#[test]
-fn a_record_without_a_user_is_not_an_identity() {
-    let records = SessionRecords::default();
-    records.insert(
-        &session_key("abc"),
-        &SessionRecord::new("", Vec::new(), 2000),
-    );
-    assert!(records.identity("abc", 1).is_none());
-}
-
-#[test]
-fn an_insert_drops_dead_records() {
-    let records = SessionRecords::default();
-    records.insert_at(
-        &session_key("old"),
-        &SessionRecord::new("u", Vec::new(), 100),
-        50,
-    );
-    records.insert_at(
-        &session_key("new"),
-        &SessionRecord::new("u", Vec::new(), 900),
-        100,
-    );
-    assert_eq!(records.len(), 1, "the record that died at 100 is gone");
-    assert!(records.identity("new", 100).is_some());
-}
-
-#[test]
-fn a_full_store_drops_the_record_that_dies_first() {
-    let records = SessionRecords::default();
-    let extra = 10;
-    for n in 0..MAX_SESSION_RECORDS + extra {
-        let expires = 10_000 + u64::try_from(n).expect("n");
-        records.insert_at(
-            &session_key(&format!("s{n}")),
-            &SessionRecord::new("u", Vec::new(), expires),
-            1,
-        );
-    }
-    assert_eq!(records.len(), MAX_SESSION_RECORDS);
-    assert!(
-        records.identity("s0", 1).is_none(),
-        "the first to die went first"
-    );
-    let newest = format!("s{}", MAX_SESSION_RECORDS + extra - 1);
-    assert!(records.identity(&newest, 1).is_some());
-}
-
-#[test]
-fn a_record_can_be_removed() {
-    let records = SessionRecords::default();
-    records.insert(
-        &session_key("abc"),
-        &SessionRecord::new("u", Vec::new(), u64::MAX),
-    );
-    assert!(records.remove(&session_key("abc")));
-    assert!(!records.remove(&session_key("abc")));
-    assert!(records.is_empty());
-}
-
-/// Review round 2: an insert names each record it drops, so the origin
-/// can delete it at the edge.
-#[test]
-fn an_insert_names_the_records_it_drops() {
-    let records = SessionRecords::default();
-    let dead = session_key("dead");
-    assert!(
-        records
-            .insert_at(&dead, &SessionRecord::new("u", Vec::new(), 100), 50)
-            .is_empty()
-    );
-    let first = session_key("first");
-    let dropped = records.insert_at(&first, &SessionRecord::new("u", Vec::new(), 10_000), 100);
-    assert_eq!(dropped, vec![dead], "the dead record");
-    for n in 1..MAX_SESSION_RECORDS {
-        let expires = 20_000 + u64::try_from(n).expect("n");
-        let dropped = records.insert_at(
-            &session_key(&format!("s{n}")),
-            &SessionRecord::new("u", Vec::new(), expires),
-            100,
-        );
-        assert!(dropped.is_empty(), "{n}: the store is not full yet");
-    }
-    let dropped = records.insert_at(
-        &session_key("one-more"),
-        &SessionRecord::new("u", Vec::new(), 90_000),
-        100,
-    );
-    assert_eq!(dropped, vec![first], "the record that dies first");
-    let again = records.insert_at(
-        &session_key("one-more"),
-        &SessionRecord::new("u", Vec::new(), 90_001),
-        100,
-    );
-    assert!(
-        again.is_empty(),
-        "a new record under the same key drops none"
-    );
-}
-
-#[test]
-fn an_insert_gives_the_expiry_of_each_dropped_record_and_take_returns_it() {
-    let records = SessionRecords::default();
-    let dead = session_key("dead");
-    let _ = records.insert_at(&dead, &SessionRecord::new("u", Vec::new(), 100), 50);
-    let live = session_key("live");
-    let dropped = records.insert_expiring(&live, &SessionRecord::new("u", Vec::new(), 900), 200);
-    assert_eq!(dropped, vec![(dead, 100)]);
-    let taken = records.take(&live).expect("the record");
-    assert_eq!(taken.expires_at, 900);
-    assert!(records.take(&live).is_none());
 }

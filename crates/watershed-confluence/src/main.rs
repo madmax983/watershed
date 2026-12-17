@@ -3,8 +3,9 @@
 //! Variables: `WATERSHED_RUN_DIR` (default `.watershed`),
 //! `WATERSHED_STATION_BIN` (default: `watershed-station` beside this binary)
 //! and `WATERSHED_EDGE_HOSTS` (publish target hosts beside loopback, comma
-//! separated). Autumn reads `AUTUMN_SERVER__PORT` and its other usual
-//! variables.
+//! separated). `AUTUMN_EDGE_PUBLISH_URL` and `AUTUMN_EDGE_PUBLISH_SECRET`
+//! set a publish target at start; its host must be loopback or listed.
+//! Autumn reads `AUTUMN_SERVER__PORT` and its other usual variables.
 //!
 //! The reader password and the admin token are in
 //! `<run dir>/edge-seed.json`. The first start makes the file.
@@ -16,9 +17,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use autumn_plugin_cloudflare::EdgePublisher;
 use basin::river::River;
 use watershed_confluence::edge::Edge;
 use watershed_confluence::edge::seed::{SEED_FILE, Seed};
+use watershed_confluence::edge::target::EdgeTarget;
 use watershed_confluence::plan::Plan;
 use watershed_confluence::supervisor::Supervisor;
 
@@ -30,8 +33,8 @@ fn station_bin() -> anyhow::Result<PathBuf> {
     Ok(me.with_file_name("watershed-station"))
 }
 
-/// The edge state: the seeded account, the admin token and the extra
-/// publish target hosts.
+/// The edge state: the seeded account, the admin token, the extra publish
+/// target hosts and the start target, if one is set.
 fn edge(run_dir: &std::path::Path) -> anyhow::Result<Edge> {
     let seed = Seed::load_or_create(&run_dir.join(SEED_FILE)).context("the edge seed")?;
     let hosts = std::env::var("WATERSHED_EDGE_HOSTS").unwrap_or_default();
@@ -41,10 +44,18 @@ fn edge(run_dir: &std::path::Path) -> anyhow::Result<Edge> {
         .filter(|h| !h.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    Ok(Edge::default()
+    let edge = Edge::default()
         .with_account(seed.account())
         .with_admin(seed.admin())
-        .with_target_hosts(hosts))
+        .with_target_hosts(hosts);
+    if let Ok(url) = std::env::var("AUTUMN_EDGE_PUBLISH_URL") {
+        let publisher = EdgePublisher::from_env().context("the edge publish target")?;
+        let target =
+            EdgeTarget::from_publisher(&url, publisher).context("AUTUMN_EDGE_PUBLISH_URL")?;
+        edge.set_checked_target(target)
+            .context("AUTUMN_EDGE_PUBLISH_URL: add the host to WATERSHED_EDGE_HOSTS")?;
+    }
+    Ok(edge)
 }
 
 async fn run() -> anyhow::Result<()> {
