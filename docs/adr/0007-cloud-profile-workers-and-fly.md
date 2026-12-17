@@ -10,10 +10,8 @@ The user wants to see the edge on a Cloudflare Worker with real Durable
 Objects, and the stations on Fly Machines. R14 says a default run contacts
 no third-party host. ADR-0004 says a Workers deploy is not tested.
 ADR-0006 sets the edge publish target at start, from
-`AUTUMN_EDGE_PUBLISH_URL` and `AUTUMN_EDGE_PUBLISH_SECRET`. ADR-0006 is
-not on main yet: on main, `main.rs` reads only `WATERSHED_EDGE_HOSTS`,
-the only way to set a target is the loopback-only `POST /api/edge/target`
-with the admin token, and a restart loses the target. The plan is in
+`AUTUMN_EDGE_PUBLISH_URL` and `AUTUMN_EDGE_PUBLISH_SECRET`, so a restart
+keeps the target. The plan is in
 `docs/cloud/PLAN.md`.
 
 Today every member binds `127.0.0.1`, the console answers only a local

@@ -44,12 +44,24 @@ console says which station the standby serves.
   first start makes the file.
   Do not print or paste the values.
 - `POST /api/edge/target` needs the header `x-watershed-admin-token` with
-  the admin token. A publish target that is not loopback must be in
-  `WATERSHED_EDGE_HOSTS` (comma separated).
-- A sign-in sends only its own session changes to the edge. Other changes
-  wait for the next sync. At most 2048 changes wait; when the queue is
-  full, the change for the record that dies first goes. A new target keeps
-  the deletes that wait.
+  the admin token. A publish target must use `https`, or `http` on
+  loopback. A host that is not loopback must be in `WATERSHED_EDGE_HOSTS`
+  (comma separated). `AUTUMN_EDGE_PUBLISH_URL` and
+  `AUTUMN_EDGE_PUBLISH_SECRET` set a target at start, with the same rules.
+- Sessions go through `autumn-plugin-cloudflare` (ADR-0006). A sign-in
+  saves the session, and the session store publishes its record to the
+  edge in the same request. If that publish fails, the sign-in still
+  works and the edge sends the reader to the origin. A new sign-in with a
+  session cookie gives a new id and first publishes a tombstone for the
+  old record. If the edge refuses the tombstone, the origin keeps the old
+  session and answers 503. There is no tombstone when the current target
+  cannot hold a live record: the old record expired, or it went to no
+  target or to an earlier target. Each publish makes one attempt and
+  waits at most 5 s, so a sign-in that gives a new id waits at most 10 s
+  for the edge host. The confluence has no sign-out route: a record lives
+  until its 1 h expiry or the next sign-in. A session that signed in
+  before the target was set is not published; its reader page goes to
+  the origin.
 - The gauge reader needs `WATERSHED_GAUGE_CALLERS='name=token,...'` (MCP
   bearer tokens, 16 or more characters) and
   `WATERSHED_GAUGE_HYDROLOGISTS='name=key,...'` (desk keys for the sign-off

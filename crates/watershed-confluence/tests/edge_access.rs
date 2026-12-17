@@ -4,14 +4,16 @@
 
 mod edge_common;
 
+use autumn_plugin_cloudflare::{EdgePublisher, PublishSecret};
 use autumn_web::reexports::axum::http::{HeaderMap, HeaderValue};
-use edge_common::{ADMIN_TOKEN, PASSWORD, READER, cookie_of, origin, seeded};
-use watershed_confluence::edge::Edge;
+use edge_common::{ADMIN_TOKEN, PASSWORD, READER, SECRET, cookie_of, origin, seeded};
 use watershed_confluence::edge::local::allows;
 use watershed_confluence::edge::routes::ADMIN_HEADER;
+use watershed_confluence::edge::target::EdgeTarget;
+use watershed_confluence::edge::{Edge, HostRefused};
 
 fn target_body(url: &str) -> serde_json::Value {
-    serde_json::json!({"url": url, "secret": "edge-secret"})
+    serde_json::json!({"url": url, "secret": SECRET})
 }
 
 #[tokio::test]
@@ -62,10 +64,13 @@ async fn the_publish_target_is_a_loopback_or_listed_host() {
         ("http://[::1]:9", 200),
         ("https://edge.example", 200),
         ("https://evil.example", 422),
+        ("http://edge.example", 422),
         ("http://10.0.0.1:80", 422),
         ("http://127.0.0.1.evil.example", 422),
         ("http://evil.example/x?", 422),
+        ("https://edge.example/x?y", 422),
         ("http://user@127.0.0.1:9", 422),
+        ("ftp://127.0.0.1:9", 422),
     ] {
         let answer = client
             .post("/api/edge/target")
@@ -75,6 +80,60 @@ async fn the_publish_target_is_a_loopback_or_listed_host() {
             .await;
         assert_eq!(answer.status.as_u16(), status, "{url}: {}", answer.text());
     }
+}
+
+#[tokio::test]
+async fn a_short_publish_secret_is_refused() {
+    let client = origin(&seeded());
+    client
+        .post("/api/edge/target")
+        .header(ADMIN_HEADER, ADMIN_TOKEN)
+        .json(&serde_json::json!({"url": "http://127.0.0.1:9", "secret": "short"}))
+        .send()
+        .await
+        .assert_status(422);
+}
+
+fn env_target(url: &str) -> EdgeTarget {
+    let secret = PublishSecret::new(SECRET).expect("secret");
+    let publisher = EdgePublisher::new(url, secret).expect("publisher");
+    EdgeTarget::from_publisher(url, publisher).expect("target")
+}
+
+/// ADR-0006: the target from `AUTUMN_EDGE_PUBLISH_URL` at start passes the
+/// same host check as the route.
+#[test]
+fn the_start_target_is_a_loopback_or_listed_host() {
+    let edge = Edge::default().with_target_hosts(["edge.example"]);
+    assert!(
+        edge.set_checked_target(env_target("http://127.0.0.1:9"))
+            .is_ok()
+    );
+    assert!(
+        edge.set_checked_target(env_target("https://edge.example"))
+            .is_ok()
+    );
+    assert_eq!(
+        edge.set_checked_target(env_target("https://evil.example")),
+        Err(HostRefused("evil.example".into()))
+    );
+    let unlisted = Edge::default();
+    assert!(
+        unlisted
+            .set_checked_target(env_target("https://edge.example"))
+            .is_err()
+    );
+    assert!(
+        EdgeTarget::from_publisher(
+            "https://user@edge.example",
+            EdgePublisher::new(
+                "https://edge.example",
+                PublishSecret::new(SECRET).expect("secret")
+            )
+            .expect("publisher")
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test]

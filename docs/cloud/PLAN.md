@@ -3,13 +3,10 @@
 - Status: proposed (see ADR-0007). Nothing is built or deployed.
 - Date: 2026-12-17
 - Depends on: ADR-0006 (edge publish through `autumn-plugin-cloudflare`).
-  ADR-0006 is NOT on main yet. It is in review on branch
-  `claude/edge-plugin-cloudflare-179747872215692`. On main, `main.rs` reads only
-  `WATERSHED_EDGE_HOSTS`. The only way to set a publish target is the
-  loopback-only `POST /api/edge/target` with the admin token, and a
-  restart loses the target (`edge/routes.rs:54`, `edge/local.rs`). Entry
-  gate E0 (section 9) makes "ADR-0006 merged, CI green" a precondition
-  of C1, with a fallback.
+  `main.rs` reads `AUTUMN_EDGE_PUBLISH_URL` and
+  `AUTUMN_EDGE_PUBLISH_SECRET`, so a restart keeps the publish target.
+  Entry gate E0 (section 9) records the ADR-0006 merge commit and a green
+  CI run before C1.
 - App and Worker names come from one prefix (section 9, C1). The
   examples use `<prefix>-confluence`, `<prefix>-basin` and
   `<prefix>-edge`.

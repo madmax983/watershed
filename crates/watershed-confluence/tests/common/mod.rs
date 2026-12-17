@@ -65,6 +65,21 @@ impl Basin {
 
     /// Start the confluence with `station` as the station binary.
     pub fn start_with(station: &Path) -> Self {
+        Self::start_with_env(station, &[])
+    }
+
+    /// Start the confluence with `station` as the station binary and the
+    /// extra variables `vars`.
+    pub fn start_with_env(station: &Path, vars: &[(&str, &str)]) -> Self {
+        let basin = Self::spawn(station, vars);
+        basin.wait_for("the console to answer", Duration::from_mins(1), |b| {
+            b.get("/api/basin").0 == 200
+        });
+        basin
+    }
+
+    /// Start the confluence and do not wait for it.
+    pub fn spawn(station: &Path, vars: &[(&str, &str)]) -> Self {
         let confluence = PathBuf::from(env!("CARGO_BIN_EXE_watershed-confluence"));
         let dir = tempfile::tempdir().expect("tempdir");
         let port = free_port();
@@ -74,19 +89,68 @@ impl Basin {
             .env("WATERSHED_STATION_BIN", station)
             .env("AUTUMN_SERVER__PORT", port.to_string())
             .env("AUTUMN_SERVER__HOST", "127.0.0.1")
+            .envs(vars.iter().copied())
             .stdout(log.try_clone().expect("log"))
             .stderr(log)
             .spawn()
             .expect("start the confluence");
-        let basin = Self {
+        Self {
             child,
             addr: format!("127.0.0.1:{port}"),
             dir,
+        }
+    }
+
+    /// Wait for the confluence to exit. Returns its exit status, or `None`
+    /// if it still runs at `deadline`.
+    pub fn wait_exit(&mut self, deadline: Duration) -> Option<std::process::ExitStatus> {
+        let end = Instant::now() + deadline;
+        while Instant::now() < end {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+
+    /// Send one request with `headers`. Returns status, the head (in
+    /// lower case) and the body.
+    pub fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String, String) {
+        let Ok(mut stream) = TcpStream::connect(&self.addr) else {
+            return (0, String::new(), String::new());
         };
-        basin.wait_for("the console to answer", Duration::from_mins(1), |b| {
-            b.get("/api/basin").0 == 200
-        });
-        basin
+        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Length: {}\r\n",
+            body.len()
+        );
+        for (name, value) in headers {
+            for part in [name, ": ", value, "\r\n"] {
+                req.push_str(part);
+            }
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        if stream.write_all(req.as_bytes()).is_err() {
+            return (0, String::new(), String::new());
+        }
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let text = String::from_utf8_lossy(&raw);
+        let head = text
+            .split_once("\r\n\r\n")
+            .map_or_else(|| text.to_string(), |(h, _)| h.to_owned())
+            .to_ascii_lowercase();
+        let (status, body) = parse_response(&raw);
+        (status, head, body)
     }
 
     /// The confluence log so far.

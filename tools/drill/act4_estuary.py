@@ -497,7 +497,7 @@ def publish_verdict(statuses: tuple[int, int, int], stations, objects) -> tuple[
 
 @check("act4do", "origin_publish_is_accepted", needs_basin=True)
 def origin_publish_accepted(ctx):
-    """Entry 34: the confluence signs each station view; the worker takes each one."""
+    """Entry 34: the plugin publisher signs each station view; the worker takes each one."""
     if _node_js() is None:
         return _no_node()
     basin = ctx.need_basin()

@@ -2,7 +2,7 @@
 
 > Not filed. Autumn documents this in `docs/migrations/0.10.0.md`. See F-18.
 
-Target: Autumn 0.12.0 (`autumn-web`). Watershed finding F-18 (Bug).
+Target: Autumn 0.12.0 (`autumn-web`). Watershed finding F-18 (Note).
 
 ## What happens
 
@@ -13,8 +13,8 @@ provider is configured" (`reqwest-0.13.5/src/async_impl/client.rs:2502`).
 
 ## How to see it
 
-Watershed sends through `autumn_web::http::Client`
-(`crates/watershed-confluence/src/edge/publish.rs`). The send tests in
+Watershed sends through `autumn_web::http::Client`, in the
+`autumn-plugin-cloudflare` `EdgePublisher`. The publish tests in
 `crates/watershed-confluence/tests/edge_publish.rs` use that client. They
 guard the fix. They do not show the panic.
 

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 autumn-web.workspace = true
+autumn-plugin-cloudflare.workspace = true
 autumn-sketch.workspace = true
 basin.workspace = true
 watershed-station.workspace = true
@@ -15,9 +16,7 @@ watershed-ui.workspace = true
 watershed-estuary.workspace = true
 autumn-ui.workspace = true
 maud.workspace = true
-base64 = "0.22"
 hex = "0.4"
-hmac = "0.13"
 sha2 = "0.11"
 nix.workspace = true
 http = "1"
@@ -30,6 +29,8 @@ anyhow.workspace = true
 
 [dev-dependencies]
 autumn-web = { workspace = true, features = ["test-support"] }
+base64 = "0.22"
+hmac = "0.13"
 proptest.workspace = true
 tempfile.workspace = true
 tower = { version = "0.5", features = ["util"] }
