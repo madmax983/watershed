@@ -54,11 +54,14 @@ console says which station the standby serves.
   works and the edge sends the reader to the origin. A new sign-in with a
   session cookie gives a new id and first publishes a tombstone for the
   old record. If the edge refuses the tombstone, the origin keeps the old
-  session and answers 503. Each publish makes one attempt, and a sign-in
-  waits at most 5 s for the edge host. The confluence has no sign-out
-  route: a record lives until its 1 h expiry or the next sign-in. A
-  session that signed in before the target was set is not published; its
-  reader page goes to the origin.
+  session and answers 503. There is no tombstone when the current target
+  cannot hold a live record: the old record expired, or it went to no
+  target or to an earlier target. Each publish makes one attempt and
+  waits at most 5 s, so a sign-in that gives a new id waits at most 10 s
+  for the edge host. The confluence has no sign-out route: a record lives
+  until its 1 h expiry or the next sign-in. A session that signed in
+  before the target was set is not published; its reader page goes to
+  the origin.
 - The gauge reader needs `WATERSHED_GAUGE_CALLERS='name=token,...'` (MCP
   bearer tokens, 16 or more characters) and
   `WATERSHED_GAUGE_HYDROLOGISTS='name=key,...'` (desk keys for the sign-off

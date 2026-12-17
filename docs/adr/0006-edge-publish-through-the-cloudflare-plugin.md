@@ -16,16 +16,26 @@ its own session records and a queue of session changes (`edge/session.rs`,
 ## Decision
 
 - Station views go to the edge through the plugin's `EdgePublisher`. One
-  attempt per sync; the next sync sends a view again.
+  attempt per sync; the next sync sends a view again. Each view publish
+  waits at most 5 s. When the host does not answer in that time, the sync
+  stops, so `POST /api/edge/target` waits at most 5 s for a silent host.
 - Sessions use Autumn's session store, wrapped in the plugin's
   `EdgeSessionStore`. The sign-in puts the reader, the role and the shard
   (`me`) in the session. The plugin publishes the record on save and a
   tombstone for the old id on id rotation (a new sign-in). The confluence
   has no sign-out route.
 - If a tombstone fails, the plugin keeps the session and Autumn answers 503.
-  The origin and the edge never disagree about a rotation.
-- A session publish makes one attempt and the store waits at most 5 s, so
-  an edge outage does not hold a sign-in for the plugin's 3 x 30 s.
+  The edge never holds claims that the origin does not. If a tombstone
+  times out, the edge can have deleted the record while the origin keeps
+  the session; the edge then sends the reader to the origin.
+- The confluence sends a tombstone only when the current target can hold
+  a live record of the old id. An expired record, or a record that went
+  to no target or to an earlier target, gets none. So an edge outage does
+  not stop a sign-in whose old record is dead. A save removes each
+  session that has no claims and no live record.
+- A session publish makes one attempt and waits at most 5 s, so an edge
+  outage does not hold a sign-in for the plugin's 3 x 30 s. A sign-in
+  that gives a new id makes two publishes, so it waits at most 10 s.
 - The origin reads claims from the same session store, not from a copy.
 - `POST /api/edge/target` stays. A new target applies to the next save.
   One lock covers the whole change, so views and sessions always go to

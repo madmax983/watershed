@@ -12,13 +12,15 @@ use autumn_web::reexports::axum;
 use autumn_web::session::{SessionConfig, SessionLayer};
 use autumn_web::test::{TestApp, TestClient, TestResponse};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use base64::Engine as _;
 use basin::ids::StationSlug;
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::Sha256;
 use tokio::sync::Notify;
 use watershed_confluence::edge::seed::Seed;
 use watershed_confluence::edge::target::EdgeTarget;
-use watershed_confluence::edge::{self, Edge};
+use watershed_confluence::edge::{self, Edge, now_secs};
 use watershed_ui::StationView;
 use watershed_ui::fixtures::sample_station;
 
@@ -174,7 +176,50 @@ impl FakeEdge {
     }
 }
 
-async fn publish(State(edge): State<FakeEdge>, body: axum::body::Bytes) -> (StatusCode, String) {
+/// The longest clock skew the JS host takes, in seconds.
+pub const MAX_SKEW: u64 = 300;
+
+/// `true` when a publish passes the JS host's check under [`SECRET`]. The
+/// recipe is written here with `hmac` and `sha2`, not with the plugin: the
+/// timestamp header is within [`MAX_SKEW`] of now, and the signature
+/// header is `v1=` and the hex HMAC-SHA256 of `<timestamp>.<body>`.
+pub fn verified(headers: &HeaderMap, body: &[u8]) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let (Some(ts), Some(sig)) = (
+        header("x-autumn-edge-timestamp"),
+        header("x-autumn-edge-signature"),
+    ) else {
+        return false;
+    };
+    let Ok(time) = ts.parse::<u64>() else {
+        return false;
+    };
+    if time.abs_diff(now_secs()) > MAX_SKEW {
+        return false;
+    }
+    let Some(hex_mac) = sig.strip_prefix("v1=") else {
+        return false;
+    };
+    let Ok(mac_bytes) = hex::decode(hex_mac) else {
+        return false;
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).expect("key");
+    mac.update(ts.as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    mac.verify_slice(&mac_bytes).is_ok()
+}
+
+/// The fake Worker: it checks the signature as the JS host does (401 on a
+/// bad one), then keeps the batch as [`Answer`] says.
+async fn publish(
+    State(edge): State<FakeEdge>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> (StatusCode, String) {
+    if !verified(&headers, &body) {
+        return (StatusCode::UNAUTHORIZED, "bad signature".into());
+    }
     let batch: serde_json::Value = serde_json::from_slice(&body).expect("json");
     let shard = batch["shard"].as_str().expect("shard").to_owned();
     let held = {
@@ -253,4 +298,21 @@ pub async fn fake_edge() -> (EdgeTarget, FakeEdge) {
     let (url, edge) = fake_edge_url().await;
     let target = EdgeTarget::new(&url, SECRET).expect("target");
     (target, edge)
+}
+
+/// A loopback host that takes each connection and never answers.
+pub async fn silent_host() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let _open = stream;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    format!("http://{addr}")
 }

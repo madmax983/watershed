@@ -37,6 +37,8 @@ use views::History;
 pub const MAX_NOTES: usize = watershed_station::sketches::MAX_NOTES;
 /// The longest field note, in bytes.
 pub const MAX_NOTE_LEN: usize = watershed_station::sketches::MAX_NOTE_LEN;
+/// The longest time one view publish waits for the edge host.
+pub const VIEW_PUBLISH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The current time, in Unix seconds.
 #[must_use]
@@ -356,13 +358,13 @@ impl Edge {
 
     /// Set the publish target. The next sync sends it every view. The next
     /// session save publishes its record to it. A session saved before
-    /// is not published.
+    /// is not published, and its rotation sends this target no tombstone.
     ///
     /// The sink lock is held for the whole change, so two changes at the
     /// same time cannot send views to one host and sessions to another.
     pub fn set_target(&self, target: EdgeTarget) {
         let mut sink = self.sink.write().unwrap_or_else(PoisonError::into_inner);
-        self.sessions.set_publisher(target.publisher().clone());
+        self.sessions.set_target(&target);
         *sink = Some(Arc::new(Sink::new(target)));
         drop(sink);
     }
@@ -400,8 +402,10 @@ impl Edge {
     /// Send each station view that the target does not have yet: a view
     /// that changed, a view whose publish failed, or each view after a new
     /// target. One attempt per view; a failed view waits for the next sync.
-    /// Each publish reads the value and its version when it is sent.
-    /// Returns one report per publish.
+    /// Each publish waits at most [`VIEW_PUBLISH_TIMEOUT`]. When the host
+    /// does not answer in that time, the sync stops and the other views
+    /// wait for the next sync. Each publish reads the value and its version when it
+    /// is sent. Returns one report per publish.
     pub async fn sync(&self) -> Vec<PublishReport> {
         let Some(sink) = self.sink() else {
             return Vec::new();
@@ -420,14 +424,25 @@ impl Edge {
             }
             // A slug is always a valid shard name.
             let shard = slug.as_str();
-            let result = publisher
-                .publish(shard, version, [EdgeEntry::put(key.clone(), value)])
-                .await
-                .map(|r| PublishReceipt {
-                    written: r.written,
-                    stale: r.stale,
-                })
-                .map_err(|e| e.to_string());
+            let publish = publisher.publish(shard, version, [EdgeEntry::put(key.clone(), value)]);
+            let answer = tokio::time::timeout(VIEW_PUBLISH_TIMEOUT, publish).await;
+            let silent = answer.is_err();
+            let result = answer.map_or_else(
+                |_| {
+                    Err(format!(
+                        "the edge host did not answer in {} s",
+                        VIEW_PUBLISH_TIMEOUT.as_secs()
+                    ))
+                },
+                |result| {
+                    result
+                        .map(|r| PublishReceipt {
+                            written: r.written,
+                            stale: r.stale,
+                        })
+                        .map_err(|e| e.to_string())
+                },
+            );
             match &result {
                 Ok(_) => sink.mark(&key, version),
                 Err(err) => tracing::warn!(shard, %err, "edge: the publish failed"),
@@ -436,6 +451,9 @@ impl Edge {
                 shard: shard.to_owned(),
                 result,
             });
+            if silent {
+                break;
+            }
         }
         reports
     }

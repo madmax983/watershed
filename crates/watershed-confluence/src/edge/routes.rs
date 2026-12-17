@@ -112,9 +112,10 @@ fn cross_site(headers: &HeaderMap) -> bool {
 /// reader to the origin.
 ///
 /// The new id stops session fixation: a cookie set before sign-in never
-/// carries the claims. The rotation deletes the record of the old id. If
-/// that delete fails or times out, Autumn keeps the old session and
-/// answers 503. There is no sign-out route.
+/// carries the claims. The rotation deletes the record of the old id when
+/// the current target can hold it live. If that delete fails or times out,
+/// Autumn keeps the old session and answers 503. There is no sign-out
+/// route.
 ///
 /// # Errors
 ///

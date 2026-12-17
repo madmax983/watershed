@@ -2,7 +2,7 @@
 
 > Not filed. Autumn documents this in `docs/migrations/0.10.0.md`. See F-18.
 
-Target: Autumn 0.12.0 (`autumn-web`). Watershed finding F-18 (Bug).
+Target: Autumn 0.12.0 (`autumn-web`). Watershed finding F-18 (Note).
 
 ## What happens
 

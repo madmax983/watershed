@@ -1,10 +1,9 @@
 //! Wire compatibility of the plugin's publish with the JS host (changelog
 //! entry 34, F-21).
 //!
-//! The fake Worker checks each request with the JS host's recipe, written
-//! here with `hmac` and `sha2`, not with the plugin: the timestamp header
-//! is within five minutes of now, and the signature header is `v1=` and
-//! the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret.
+//! The fake Worker checks each request with the JS host's recipe
+//! (`edge_common::verified`), written with `hmac` and `sha2`, not with the
+//! plugin.
 #![allow(clippy::expect_used, reason = "tests")]
 
 mod edge_common;
@@ -15,44 +14,26 @@ use autumn_web::reexports::axum;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use base64::Engine as _;
-use edge_common::{SECRET, sample_view};
-use hmac::{Hmac, KeyInit as _, Mac as _};
-use sha2::Sha256;
+use edge_common::{SECRET, sample_view, verified};
+use watershed_confluence::edge::Edge;
 use watershed_confluence::edge::target::EdgeTarget;
-use watershed_confluence::edge::{Edge, now_secs};
 
-/// The longest clock skew the JS host takes, in seconds.
-const MAX_SKEW: u64 = 300;
-
-/// The decoded bodies of the batches that passed the check.
+/// What the fake Worker got: each request, and the decoded bodies of the
+/// batches that passed the check.
 #[derive(Clone, Default)]
-struct Taken(Arc<Mutex<Vec<serde_json::Value>>>);
+struct Taken {
+    requests: Arc<Mutex<usize>>,
+    batches: Arc<Mutex<Vec<serde_json::Value>>>,
+}
 
-fn verified(headers: &HeaderMap, body: &[u8]) -> bool {
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let (Some(ts), Some(sig)) = (
-        header("x-autumn-edge-timestamp"),
-        header("x-autumn-edge-signature"),
-    ) else {
-        return false;
-    };
-    let Ok(time) = ts.parse::<u64>() else {
-        return false;
-    };
-    if time.abs_diff(now_secs()) > MAX_SKEW {
-        return false;
+impl Taken {
+    fn requests(&self) -> usize {
+        *self.requests.lock().expect("lock")
     }
-    let Some(hex_mac) = sig.strip_prefix("v1=") else {
-        return false;
-    };
-    let Ok(mac_bytes) = hex::decode(hex_mac) else {
-        return false;
-    };
-    let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).expect("key");
-    mac.update(ts.as_bytes());
-    mac.update(b".");
-    mac.update(body);
-    mac.verify_slice(&mac_bytes).is_ok()
+
+    fn batches(&self) -> Vec<serde_json::Value> {
+        self.batches.lock().expect("lock").clone()
+    }
 }
 
 async fn worker(
@@ -60,12 +41,13 @@ async fn worker(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> (StatusCode, String) {
+    *taken.requests.lock().expect("lock") += 1;
     if !verified(&headers, &body) {
         return (StatusCode::UNAUTHORIZED, "bad signature\n".into());
     }
     let batch: serde_json::Value = serde_json::from_slice(&body).expect("json");
     let n = batch["entries"].as_array().map_or(0, Vec::len);
-    taken.0.lock().expect("lock").push(batch);
+    taken.batches.lock().expect("lock").push(batch);
     (StatusCode::OK, format!(r#"{{"written":{n},"stale":0}}"#))
 }
 
@@ -91,14 +73,17 @@ async fn the_plugin_publish_matches_the_js_host_recipe() {
     assert!(edge.put_view(&sample_view("alder")));
     edge.set_target(EdgeTarget::new(&url, "not-the-secret-0000").expect("target"));
     let reports = edge.sync().await;
-    assert!(reports.iter().all(|r| r.result.is_err()), "{reports:?}");
-    assert!(taken.0.lock().expect("lock").is_empty());
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].result.is_err(), "{reports:?}");
+    assert_eq!(taken.requests(), 1, "the publish reached the worker");
+    assert!(taken.batches().is_empty());
 
     // The right secret passes, and the body decodes as the JS host reads it.
     edge.set_target(EdgeTarget::new(&url, SECRET).expect("target"));
     let reports = edge.sync().await;
-    assert!(reports.iter().all(|r| r.result.is_ok()), "{reports:?}");
-    let batches = taken.0.lock().expect("lock").clone();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].result.is_ok(), "{reports:?}");
+    let batches = taken.batches();
     assert_eq!(batches.len(), 1, "{batches:?}");
     let batch = &batches[0];
     assert_eq!(batch["shard"], "alder");
@@ -110,4 +95,22 @@ async fn the_plugin_publish_matches_the_js_host_recipe() {
         .decode(entries[0]["value_b64"].as_str().expect("base64 text"))
         .expect("base64");
     assert_eq!(value, sample_view("alder").to_json().into_bytes());
+}
+
+#[tokio::test]
+async fn the_fake_edge_refuses_a_wrong_secret() {
+    let (url, fake) = edge_common::fake_edge_url().await;
+    let edge = Edge::default();
+    assert!(edge.put_view(&sample_view("alder")));
+    edge.set_target(EdgeTarget::new(&url, "not-the-secret-0000").expect("target"));
+    let reports = edge.sync().await;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].result.is_err(), "{reports:?}");
+    assert_eq!(fake.raw("alder"), None);
+
+    edge.set_target(EdgeTarget::new(&url, SECRET).expect("target"));
+    let reports = edge.sync().await;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].result.is_ok(), "{reports:?}");
+    assert!(fake.raw("alder").is_some());
 }

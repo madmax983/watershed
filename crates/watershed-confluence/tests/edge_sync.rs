@@ -5,10 +5,13 @@
 
 mod edge_common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use edge_common::{Answer, fake_edge, sample_view};
-use watershed_confluence::edge::Edge;
+use edge_common::{
+    ADMIN_TOKEN, Answer, SECRET, fake_edge, origin, sample_view, seeded, silent_host,
+};
+use watershed_confluence::edge::routes::ADMIN_HEADER;
+use watershed_confluence::edge::{Edge, VIEW_PUBLISH_TIMEOUT};
 use watershed_ui::StationView;
 
 /// The longest wait for one step of a test.
@@ -109,4 +112,38 @@ async fn a_view_that_changes_during_a_sync_is_not_undone_by_the_older_one() {
         Some(renamed("birch", "Birch new")),
         "the older view must not win"
     );
+}
+
+/// A target that never answers holds `POST /api/edge/target` for one view
+/// publish bound only. The other views wait for the next sync.
+#[tokio::test]
+async fn a_silent_target_holds_a_sync_for_one_view_bound_only() {
+    let edge = seeded();
+    for slug in ["alder", "birch", "cedar"] {
+        assert!(edge.put_view(&sample_view(slug)));
+    }
+    let client = origin(&edge);
+    let body = serde_json::json!({"url": silent_host().await, "secret": SECRET});
+    let most = VIEW_PUBLISH_TIMEOUT + Duration::from_secs(3);
+
+    let started = Instant::now();
+    let answer = tokio::time::timeout(
+        most,
+        client
+            .post("/api/edge/target")
+            .header(ADMIN_HEADER, ADMIN_TOKEN)
+            .json(&body)
+            .send(),
+    )
+    .await
+    .expect("the sync is bounded");
+    answer.assert_status(200);
+    let reports: Vec<serde_json::Value> = answer.json();
+    assert_eq!(
+        reports.len(),
+        1,
+        "it stops at the first failure: {reports:?}"
+    );
+    assert!(reports[0]["result"].get("Err").is_some(), "{reports:?}");
+    assert!(started.elapsed() >= VIEW_PUBLISH_TIMEOUT);
 }

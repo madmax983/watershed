@@ -91,21 +91,28 @@ fn the_start_target_gets_every_view_and_each_sign_in_record() {
 
 #[test]
 fn a_bad_start_target_stops_the_confluence() {
-    for (url, secret, why) in [
+    // (URL, secret, WATERSHED_EDGE_HOSTS, log text of that refusal only, why)
+    for (url, secret, hosts, text, why) in [
         (
             "https://evil.example",
             SECRET,
+            "",
+            "is not loopback and not in WATERSHED_EDGE_HOSTS",
             "a host that is not loopback and not listed",
         ),
         (
             "http://127.0.0.1:9",
             "short",
+            "",
+            "16 bytes or more",
             "a secret of less than 16 bytes",
         ),
         (
             "http://edge.example",
             SECRET,
-            "http to a host that is not loopback",
+            "edge.example",
+            "must use https",
+            "http to a listed host that is not loopback",
         ),
     ] {
         let mut basin = Basin::spawn(
@@ -113,6 +120,7 @@ fn a_bad_start_target_stops_the_confluence() {
             &[
                 ("AUTUMN_EDGE_PUBLISH_URL", url),
                 ("AUTUMN_EDGE_PUBLISH_SECRET", secret),
+                ("WATERSHED_EDGE_HOSTS", hosts),
             ],
         );
         let status = basin
@@ -121,7 +129,7 @@ fn a_bad_start_target_stops_the_confluence() {
         assert!(!status.success(), "{why}: {status}");
         let log = basin.log();
         assert!(
-            log.contains("watershed-confluence:") && log.contains("publish"),
+            log.contains("watershed-confluence:") && log.contains(text),
             "{why}: {log}"
         );
     }

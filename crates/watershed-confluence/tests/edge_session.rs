@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use autumn_web::reexports::axum::http::{HeaderMap, HeaderValue, header};
 use autumn_web::session::SessionStore as _;
 use edge_common::{
-    Answer, READER, SECRET, Seen, cookie_of, fake_edge, id_of, origin, seeded, sign_in,
+    Answer, READER, SECRET, Seen, cookie_of, fake_edge, id_of, origin, seeded, sign_in, silent_host,
 };
 use sha2::{Digest as _, Sha256};
 use watershed_confluence::edge::now_secs;
@@ -132,15 +132,56 @@ async fn with_no_target_a_sign_in_works_and_publishes_nothing() {
     );
     assert_eq!(fake.raw(&key_of(&id_of(&cookie_of(&before)))), None);
     // The client sends its cookie again, so this sign-in also rotates the
-    // first session: a tombstone for its key, then the new record.
+    // first session. The target never got its record, so no tombstone.
     let after = cookie_of(&sign_in(&client, None).await);
-    let puts: Vec<_> = fake
-        .seen()
-        .into_iter()
-        .filter(|s| s.value.is_some())
-        .collect();
-    assert_eq!(puts.len(), 1, "{puts:?}");
-    assert_eq!(puts[0].key, key_of(&id_of(&after)));
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 1, "the new record only: {seen:?}");
+    assert_eq!(seen[0].key, key_of(&id_of(&after)));
+    assert!(seen[0].value.is_some());
+}
+
+/// A closed loopback port: each publish to it fails at once.
+async fn closed_host() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    drop(listener);
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn a_session_saved_with_no_target_rotates_while_the_edge_host_is_down() {
+    let edge = seeded();
+    let client = origin(&edge);
+    let first = cookie_of(&sign_in(&client, None).await);
+    edge.set_target(EdgeTarget::new(&closed_host().await, SECRET).expect("target"));
+
+    let second = sign_in(&client, Some(&first)).await;
+    second.assert_status(303);
+    let rotated = cookie_of(&second);
+    assert_ne!(id_of(&first), id_of(&rotated));
+    client
+        .get("/me/stations")
+        .header("cookie", &rotated)
+        .send()
+        .await
+        .assert_status(200);
+}
+
+#[tokio::test]
+async fn a_session_from_an_earlier_target_rotates_while_the_new_host_is_down() {
+    let (first_target, a) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(first_target);
+    let client = origin(&edge);
+    let first = cookie_of(&sign_in(&client, None).await);
+    edge.set_target(EdgeTarget::new(&closed_host().await, SECRET).expect("target"));
+
+    let second = sign_in(&client, Some(&first)).await;
+    second.assert_status(303);
+    assert_ne!(id_of(&first), id_of(&cookie_of(&second)));
+    assert_eq!(a.seen().len(), 1, "the old target gets nothing more");
 }
 
 /// The `me` shard got no put: the edge has no record.
@@ -198,29 +239,11 @@ async fn a_new_target_takes_the_next_session_save_and_the_old_one_gets_nothing()
         seen_by_a,
         "the old target gets nothing more"
     );
+    // B never got the old record, so it gets no tombstone for it.
     let seen = session_batches(&b.seen());
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    assert_eq!(seen[0].key, key_of(&id_of(&old)));
-    assert_eq!(seen[0].value, None, "a tombstone for the old key");
-    assert_eq!(seen[1].key, key_of(&id_of(&new)));
-    assert!(seen[1].value.is_some());
-}
-
-/// A loopback host that takes each connection and never answers.
-async fn silent_host() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let _open = stream;
-                std::future::pending::<()>().await;
-            });
-        }
-    });
-    format!("http://{addr}")
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].key, key_of(&id_of(&new)));
+    assert!(seen[0].value.is_some());
 }
 
 #[tokio::test]
