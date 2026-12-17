@@ -158,16 +158,27 @@ class StartCommandEverywhere(unittest.TestCase):
 
 
 class UpstreamDrafts(unittest.TestCase):
-    """R12: the index says plainly that no draft is filed."""
+    """R12: each draft row links its upstream issue or says why it is not filed."""
 
-    def test_the_index_counts_the_drafts_and_says_none_is_filed(self):
+    ISSUE = re.compile(r"^\[#(\d+)\]\(https://github\.com/autumn-foundation/autumn/issues/\1\)$")
+
+    def test_each_draft_is_filed_or_says_why_not(self):
         upstream = core.ROOT / "docs" / "upstream"
-        drafts = sorted(upstream.glob("0*.md"))
+        drafts = sorted(p.name for p in upstream.glob("0*.md"))
         index = upstream.joinpath("README.md").read_text()
-        self.assertIn(f"none of the {len(drafts)} drafts is filed", index)
-        self.assertEqual(index.count("| not filed |"), len(drafts))
-        findings = (core.ROOT / "FINDINGS.md").read_text()
-        self.assertIn(f"None of the {len(drafts)} drafts is filed", findings)
+        rows = [line.split("|") for line in index.splitlines() if "](0" in line]
+        self.assertEqual(sorted(re.search(r"\]\((0[^)]+)\)", r[3]).group(1) for r in rows), drafts)
+        filed = 0
+        for row in rows:
+            cell = row[4].strip()
+            with self.subTest(row=row[1].strip()):
+                if self.ISSUE.match(cell):
+                    filed += 1
+                else:
+                    self.assertTrue(cell.startswith("not filed: "), cell)
+        count = f"{filed} of the {len(drafts)} drafts are filed"
+        self.assertIn(count, index)
+        self.assertIn(count, (core.ROOT / "FINDINGS.md").read_text())
 
 
 class CorsHeader(unittest.TestCase):
