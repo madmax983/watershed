@@ -1,5 +1,7 @@
 # Upstream issue draft: Autumn has no Rust publisher for the signed publish route
 
+> Not filed. The publisher is in `autumn-plugin-cloudflare` 0.4.0. See F-21.
+
 Target: Autumn 0.12.0 (`autumn-edge`). Watershed finding F-21 (Claim).
 
 ## What happens
