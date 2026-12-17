@@ -1,0 +1,36 @@
+[package]
+name = "watershed-ui"
+description = "Watershed markup: gauge card, station page, river map, console shell, and their fixtures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+# Kept for callers that ask for it. On a native target the preview is on.
+preview = ["autumn-ui/preview"]
+
+[dependencies]
+autumn-ui = { workspace = true }
+maud = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+basin = { workspace = true }
+
+# The fixture preview, on native targets only. A wasm build of this crate
+# (the edge capsule) does not get it. `autumn dev --ui` builds the package
+# with no features, so the preview binary must not need one.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+autumn-ui = { workspace = true, features = ["preview"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[bin]]
+name = "watershed-ui-preview"
+path = "src/bin/preview.rs"
+
+[lints]
+workspace = true

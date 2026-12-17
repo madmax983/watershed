@@ -1,0 +1,35 @@
+[package]
+name = "watershed-headwaters"
+description = "Act 1: the Watershed pages with schema.org data, and the story gallery of the UI catalogue."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# `htmx` serves /static/js/htmx.min.js. The workspace set leaves it out.
+autumn-web = { workspace = true, features = ["htmx"] }
+autumn-ui.workspace = true
+watershed-ui.workspace = true
+basin.workspace = true
+maud.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+autumn-web = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
+
+# No unit tests here: the tests are in `tests/act1`. This skips two large
+# test binaries.
+[lib]
+test = false
+doctest = false
+
+[[bin]]
+name = "watershed-headwaters"
+path = "src/main.rs"
+test = false

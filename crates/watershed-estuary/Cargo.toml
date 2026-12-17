@@ -1,0 +1,38 @@
+[package]
+name = "watershed-estuary"
+description = "The Watershed edge lane: the public station page and the reader page, one source for the capsule and the origin."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# The library and `edge-capsule` build for wasm32-wasip1. Everything that
+# names autumn-web is native only.
+[dependencies]
+autumn-edge.workspace = true
+basin.workspace = true
+maud.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+watershed-ui.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+autumn-web.workspace = true
+
+[dev-dependencies]
+autumn-web = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
+tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
+
+[[bin]]
+name = "edge-capsule"
+path = "src/bin/edge-capsule.rs"
+
+[[bin]]
+name = "estuary-origin"
+path = "src/main.rs"
+
+[lints]
+workspace = true

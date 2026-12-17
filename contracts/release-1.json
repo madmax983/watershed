@@ -1,0 +1,663 @@
+{
+  "format": 4,
+  "endpoints": [
+    {
+      "service": "station",
+      "name": "basin",
+      "krate": "watershed-station",
+      "method": "GET",
+      "path": "/basin",
+      "has_body": false,
+      "request_list": false,
+      "response_list": false,
+      "request": {
+        "name": "NoBody",
+        "serialized": [],
+        "deserialized": [],
+        "closed": false
+      },
+      "response": {
+        "name": "BasinView",
+        "serialized": [
+          {
+            "rust_name": "members",
+            "wire_name": "members",
+            "ty": "Vec<String>",
+            "wire_type": {
+              "kind": "array",
+              "of": {
+                "kind": "string"
+              }
+            },
+            "required": true
+          },
+          {
+            "rust_name": "node",
+            "wire_name": "node",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          },
+          {
+            "rust_name": "readings",
+            "wire_name": "readings",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "role",
+            "wire_name": "role",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          },
+          {
+            "rust_name": "total",
+            "wire_name": "total",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "members",
+            "wire_name": "members",
+            "ty": "Vec<String>",
+            "wire_type": {
+              "kind": "array",
+              "of": {
+                "kind": "string"
+              }
+            },
+            "required": true
+          },
+          {
+            "rust_name": "node",
+            "wire_name": "node",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          },
+          {
+            "rust_name": "readings",
+            "wire_name": "readings",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "role",
+            "wire_name": "role",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          },
+          {
+            "rust_name": "total",
+            "wire_name": "total",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          }
+        ],
+        "closed": false
+      }
+    },
+    {
+      "service": "station",
+      "name": "dial",
+      "krate": "watershed-station",
+      "method": "POST",
+      "path": "/dial",
+      "has_body": true,
+      "request_list": false,
+      "response_list": false,
+      "request": {
+        "name": "Dial",
+        "serialized": [
+          {
+            "rust_name": "url",
+            "wire_name": "url",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "url",
+            "wire_name": "url",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          }
+        ],
+        "closed": false
+      },
+      "response": {
+        "name": "DialResult",
+        "serialized": [
+          {
+            "rust_name": "detail",
+            "wire_name": "detail",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          },
+          {
+            "rust_name": "ok",
+            "wire_name": "ok",
+            "ty": "bool",
+            "wire_type": {
+              "kind": "boolean"
+            },
+            "required": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "detail",
+            "wire_name": "detail",
+            "ty": "String",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true
+          },
+          {
+            "rust_name": "ok",
+            "wire_name": "ok",
+            "ty": "bool",
+            "wire_type": {
+              "kind": "boolean"
+            },
+            "required": true
+          }
+        ],
+        "closed": false
+      }
+    },
+    {
+      "service": "station",
+      "name": "level",
+      "krate": "watershed-station",
+      "method": "GET",
+      "path": "/level",
+      "has_body": false,
+      "request_list": false,
+      "response_list": false,
+      "request": {
+        "name": "NoBody",
+        "serialized": [],
+        "deserialized": [],
+        "closed": false
+      },
+      "response": {
+        "name": "Level",
+        "serialized": [
+          {
+            "rust_name": "at_ms",
+            "wire_name": "at_ms",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "stage_cm",
+            "wire_name": "stage_cm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "station",
+            "wire_name": "station",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "at_ms",
+            "wire_name": "at_ms",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "stage_cm",
+            "wire_name": "stage_cm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "station",
+            "wire_name": "station",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "closed": false
+      }
+    },
+    {
+      "service": "station",
+      "name": "rain",
+      "krate": "watershed-station",
+      "method": "POST",
+      "path": "/rain",
+      "has_body": true,
+      "request_list": false,
+      "response_list": false,
+      "request": {
+        "name": "Rain",
+        "serialized": [
+          {
+            "rust_name": "mm",
+            "wire_name": "mm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "mm",
+            "wire_name": "mm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          }
+        ],
+        "closed": false
+      },
+      "response": {
+        "name": "Level",
+        "serialized": [
+          {
+            "rust_name": "at_ms",
+            "wire_name": "at_ms",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "stage_cm",
+            "wire_name": "stage_cm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "station",
+            "wire_name": "station",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "at_ms",
+            "wire_name": "at_ms",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "stage_cm",
+            "wire_name": "stage_cm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "station",
+            "wire_name": "station",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "closed": false
+      }
+    },
+    {
+      "service": "station",
+      "name": "report_flow",
+      "krate": "watershed-station",
+      "method": "POST",
+      "path": "/flow",
+      "has_body": true,
+      "request_list": false,
+      "response_list": false,
+      "request": {
+        "name": "FlowReport",
+        "serialized": [
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "from",
+            "wire_name": "from",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "from",
+            "wire_name": "from",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "closed": false
+      },
+      "response": {
+        "name": "Level",
+        "serialized": [
+          {
+            "rust_name": "at_ms",
+            "wire_name": "at_ms",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "stage_cm",
+            "wire_name": "stage_cm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "station",
+            "wire_name": "station",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "deserialized": [
+          {
+            "rust_name": "at_ms",
+            "wire_name": "at_ms",
+            "ty": "u64",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 64,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "discharge_lps",
+            "wire_name": "discharge_lps",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "stage_cm",
+            "wire_name": "stage_cm",
+            "ty": "u32",
+            "wire_type": {
+              "kind": "integer",
+              "bits": 32,
+              "signed": false
+            },
+            "required": true
+          },
+          {
+            "rust_name": "station",
+            "wire_name": "station",
+            "ty": "StationSlug",
+            "wire_type": {
+              "kind": "string"
+            },
+            "required": true,
+            "opaque": true
+          }
+        ],
+        "closed": false
+      }
+    }
+  ],
+  "callers": [
+    {
+      "krate": "watershed-confluence",
+      "function": "ask_dial",
+      "service": "station",
+      "endpoint": "dial",
+      "reads": [
+        "detail",
+        "ok"
+      ],
+      "writes": [
+        "url"
+      ]
+    },
+    {
+      "krate": "watershed-confluence",
+      "function": "read_gauge",
+      "service": "station",
+      "endpoint": "level",
+      "reads": [
+        "at_ms",
+        "discharge_lps",
+        "stage_cm",
+        "station"
+      ],
+      "writes": null
+    },
+    {
+      "krate": "watershed-confluence",
+      "function": "read_membership",
+      "service": "station",
+      "endpoint": "basin",
+      "reads": [
+        "members",
+        "readings",
+        "total"
+      ],
+      "writes": null
+    },
+    {
+      "krate": "watershed-confluence",
+      "function": "send_rain",
+      "service": "station",
+      "endpoint": "rain",
+      "reads": [
+        "discharge_lps"
+      ],
+      "writes": [
+        "mm"
+      ]
+    }
+  ]
+}

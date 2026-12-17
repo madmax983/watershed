@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6700d17663c33dd04ad57563c194dbf2440ffcd96fa31658fd71092fd00d53ad # shrinks to stream = [Reading { id: ReadingId("r-0"), stage_cm: 0, discharge_lps: 0, note: None }, Reading { id: ReadingId("r-1"), stage_cm: 0, discharge_lps: 611, note: None }, Reading { id: ReadingId("r-2"), stage_cm: 0, discharge_lps: 0, note: None }, Reading { id: ReadingId("r-3"), stage_cm: 0, discharge_lps: 2429, note: None }]

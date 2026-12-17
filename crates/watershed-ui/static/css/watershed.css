@@ -1,0 +1,31 @@
+/* Watershed styles. Colours come from the Autumn design tokens. */
+.ws-page { font-family: var(--font-family); color: var(--text); background: var(--bg); max-width: 60rem; margin: 0 auto; padding: 1rem; }
+.ws-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--border); }
+.ws-muted { color: var(--text-muted); font-size: var(--font-size-sm); }
+.ws-empty { padding: 1rem; border: 1px dashed var(--border); border-radius: var(--radius); }
+.gauge-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem; box-shadow: var(--shadow); }
+.gauge-figures { display: grid; grid-template-columns: auto auto; gap: 0.25rem 1rem; margin: 0; }
+.state-flowing { color: var(--success-text); }
+.state-starting, .state-restoring { color: var(--info); }
+.state-frozen { color: var(--warning-text); }
+.state-dry { color: var(--danger); font-weight: var(--font-weight-bold); }
+.reading-solid { border-left: 4px solid var(--success); }
+.reading-dashed { border-left: 4px dashed var(--warning); }
+.reading-gone { border-left: 4px dotted var(--danger); opacity: 0.6; }
+.readings { width: 100%; border-collapse: collapse; }
+.river-map { width: 100%; height: auto; background: var(--surface-muted); border-radius: var(--radius); }
+.river-link { stroke: var(--info); stroke-width: 6; }
+.river-link-dry { stroke: var(--border); stroke-width: 6; stroke-dasharray: 8 6; }
+.station-dot { stroke: var(--text); stroke-width: 2; }
+.dot-flowing { fill: var(--success); }
+.dot-starting, .dot-restoring { fill: var(--info); }
+.dot-frozen { fill: var(--warning); }
+.dot-dry { fill: var(--danger); }
+.station-label { fill: var(--text); font-size: 14px; }
+.basin-total { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.control { font: inherit; padding: 0.25rem 0.75rem; border-radius: var(--radius); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); }
+.control:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.control-danger { border-color: var(--danger); color: var(--danger); }
+.note-form { display: grid; gap: 0.5rem; max-width: 30rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

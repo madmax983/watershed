@@ -1,0 +1,81 @@
+//! `watershed-confluence`: start the whole basin with one command.
+//!
+//! Variables: `WATERSHED_RUN_DIR` (default `.watershed`),
+//! `WATERSHED_STATION_BIN` (default: `watershed-station` beside this binary)
+//! and `WATERSHED_EDGE_HOSTS` (publish target hosts beside loopback, comma
+//! separated). Autumn reads `AUTUMN_SERVER__PORT` and its other usual
+//! variables.
+//!
+//! The reader password and the admin token are in
+//! `<run dir>/edge-seed.json`. The first start makes the file.
+//!
+//! A one-shot Autumn mode (`autumn routes`, `autumn build`) starts no
+//! station. It still makes the run directory.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use basin::river::River;
+use watershed_confluence::edge::Edge;
+use watershed_confluence::edge::seed::{SEED_FILE, Seed};
+use watershed_confluence::plan::Plan;
+use watershed_confluence::supervisor::Supervisor;
+
+fn station_bin() -> anyhow::Result<PathBuf> {
+    if let Ok(path) = std::env::var("WATERSHED_STATION_BIN") {
+        return Ok(PathBuf::from(path));
+    }
+    let me = std::env::current_exe().context("find this binary")?;
+    Ok(me.with_file_name("watershed-station"))
+}
+
+/// The edge state: the seeded account, the admin token and the extra
+/// publish target hosts.
+fn edge(run_dir: &std::path::Path) -> anyhow::Result<Edge> {
+    let seed = Seed::load_or_create(&run_dir.join(SEED_FILE)).context("the edge seed")?;
+    let hosts = std::env::var("WATERSHED_EDGE_HOSTS").unwrap_or_default();
+    let hosts = hosts
+        .split(',')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    Ok(Edge::default()
+        .with_account(seed.account())
+        .with_admin(seed.admin())
+        .with_target_hosts(hosts))
+}
+
+async fn run() -> anyhow::Result<()> {
+    let run_dir = std::env::var("WATERSHED_RUN_DIR").unwrap_or_else(|_| ".watershed".to_owned());
+    let run_dir = std::path::absolute(run_dir).context("run dir")?;
+    let plan = Plan::create(&run_dir, &River::watershed()).context("make the plan")?;
+    let edge = edge(&run_dir)?;
+    watershed_confluence::write_static_files().context("write static files")?;
+    plan.write_env_files().context("write the env files")?;
+    let supervisor = Arc::new(Supervisor::new(plan, station_bin()?));
+    // Start the stations in a startup hook. A one-shot mode (a route dump,
+    // `autumn build`) exits before the hooks run, so it starts no station.
+    let starter = Arc::clone(&supervisor);
+    let app = watershed_confluence::app(Arc::clone(&supervisor), &edge)?.on_startup(move |_| {
+        let starter = Arc::clone(&starter);
+        async move {
+            starter
+                .start_basin()
+                .await
+                .map_err(autumn_web::AutumnError::internal_server_error)
+        }
+    });
+    Box::pin(app.run()).await;
+    supervisor.stop_all().await;
+    Ok(())
+}
+
+#[autumn_web::main]
+async fn main() {
+    if let Err(err) = Box::pin(run()).await {
+        eprintln!("watershed-confluence: {err:#}");
+        std::process::exit(1);
+    }
+}
