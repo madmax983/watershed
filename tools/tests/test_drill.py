@@ -439,3 +439,28 @@ class StartCommand(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GivebackVerdict(unittest.TestCase):
+    """The giveback keeps what the standby held; a killed station's unshipped hydro rows may go."""
+
+    READY = {"ready": True, "total": 26, "hydro_rows": 21}
+
+    def test_rows_lost_at_the_kill_are_allowed(self):
+        ok, _ = act3_drought.giveback_verdict(self.READY, {}, {"total": 26, "hydro_rows": 21})
+        self.assertTrue(ok)
+
+    def test_a_row_lost_in_the_giveback_fails(self):
+        ok, why = act3_drought.giveback_verdict(self.READY, {}, {"total": 26, "hydro_rows": 22})
+        self.assertFalse(ok, why)
+        ok, why = act3_drought.giveback_verdict(self.READY, {}, {"total": 27, "hydro_rows": 21})
+        self.assertFalse(ok, why)
+
+    def test_unknown_counts_fail(self):
+        ok, why = act3_drought.giveback_verdict(self.READY, {}, {})
+        self.assertFalse(ok, why)
+
+    def test_a_broken_reading_fails(self):
+        ok, why = act3_drought.giveback_verdict(self.READY, {"broken": ["r1"]},
+                                                {"total": 26, "hydro_rows": 21})
+        self.assertFalse(ok, why)

@@ -28,6 +28,11 @@ FLOOD_READINGS = 6  # FLOOD_BURSTS in crates/watershed-confluence/src/drought.rs
 HANDOVER_TIMEOUT_S = 75
 
 
+# What the standby held just before the giveback. A giveback stops the
+# standby gracefully, so the restored station must hold all of it.
+HANDED_BACK: dict[str, int] = {}
+
+
 def give_back(basin) -> int:
     """POST the giveback of STATION. Give the HTTP status; 0 when the call
     timed out. The caller then waits for `served_by`, not for this answer."""
@@ -262,6 +267,11 @@ def takeover(ctx):
         detail["binary_replaced_during_check"] = _replaced()
         _ensure_own_build()
         served_covered = _ever_covered(_ledger(basin))
+        try:
+            before = _station_coverage(basin, "standby")
+            HANDED_BACK.update(total=before["total"], hydro_rows=before["hydro_rows"])
+        except (RuntimeError, OSError, ValueError) as err:
+            detail["standby_before_giveback"] = str(err)
         detail["giveback_status"] = give_back(basin)
         back = wait_for("the station back", lambda: _ledger(basin)["served_by"] == STATION
                         and _ledger(basin)["ready"]
@@ -283,9 +293,25 @@ def giveback(ctx):
     if status != 200:
         return False, f"/coverage answered {status}; {_replaced() or 'the binary is this tree'}"
     report = json.loads(body)
-    ok = report["ready"] and not led.get("broken") and report["hydro_rows"] >= report["total"]
-    return ok, (f"ready={report['ready']} total={report['total']} hydro_rows={report['hydro_rows']} "
-                f"broken={led.get('broken')} lost={len(led.get('lost', []))}")
+    return giveback_verdict(report, led, HANDED_BACK)
+
+
+def giveback_verdict(report: dict, led: dict, handed: dict) -> tuple[bool, str]:
+    """The restored station holds every row the standby held in both fleets.
+
+    Not `hydro_rows >= total`: the takeover kills the station, and rows the
+    hydro log did not ship yet are lost while the default fleet kept them.
+    They were pending, not covered, so the loss is allowed (I-7).
+    """
+    if not handed:
+        return False, "the standby's counts before the giveback are not known"
+    ok = (report["ready"] and not led.get("broken")
+          and report["total"] >= handed["total"]
+          and report["hydro_rows"] >= handed["hydro_rows"])
+    return ok, (f"ready={report['ready']} total={report['total']} (standby had "
+                f"{handed['total']}) hydro_rows={report['hydro_rows']} (standby had "
+                f"{handed['hydro_rows']}) broken={led.get('broken')} "
+                f"lost={len(led.get('lost', []))}")
 
 
 @check("act3", "console_colours_each_reading", needs_basin=True)
