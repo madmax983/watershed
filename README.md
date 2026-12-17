@@ -90,6 +90,10 @@ The NAT failure in Act 2 is a stand-in. It uses the TCP transport with an
 advertise address that nothing can dial. Real NAT, relays and address lookup
 are not tested.
 
+A proposed cloud profile puts the edge on a Cloudflare Worker and the
+stations on Fly Machines. It is opt-in and not built. See
+`docs/cloud/PLAN.md` (ADR-0007).
+
 ## Crates
 
 | Crate | Role |
