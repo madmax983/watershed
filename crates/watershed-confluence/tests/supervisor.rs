@@ -8,19 +8,25 @@
 
 mod common;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use basin::ids::StationSlug;
 use basin::river::River;
 use watershed_confluence::plan::Plan;
-use watershed_confluence::supervisor::{STANDBY, Supervisor, SupervisorError};
+use watershed_confluence::supervisor::{
+    Exited, GRACEFUL_STOP, STANDBY, Supervisor, SupervisorError,
+};
 
 fn slug(s: &str) -> StationSlug {
     StationSlug::new(s).expect("slug")
 }
 
 /// A supervisor that runs `names`. It lives in `dir`.
-async fn running(dir: &std::path::Path, names: &[&str]) -> Supervisor {
+async fn running(dir: &std::path::Path, names: &[&str]) -> Arc<Supervisor> {
     let plan = Plan::create(&dir.join("run"), &River::watershed()).expect("plan");
-    let sup = Supervisor::new(plan, common::station_bin_path());
+    let sup = Arc::new(Supervisor::new(plan, common::station_bin_path()));
     for name in names {
         sup.start(name).await.expect("start");
         assert!(sup.is_running(name).await, "{name} runs");
@@ -144,4 +150,48 @@ async fn a_start_waits_for_a_takeover_and_then_refuses() {
     );
     assert!(!sup.is_running("alder").await, "one owner: the successor");
     sup.stop_all().await;
+}
+
+/// Reap until a process exited, or panic after `deadline`.
+async fn reaped_within(sup: &Supervisor, deadline: Duration) -> Vec<Exited> {
+    let end = Instant::now() + deadline;
+    loop {
+        let exited = sup.reap_exited().await;
+        if !exited.is_empty() {
+            return exited;
+        }
+        assert!(Instant::now() < end, "no process exited in {deadline:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_process_that_exits_on_its_own_is_reaped_once_with_its_status() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plan = Plan::create(&dir.path().join("run"), &River::watershed()).expect("plan");
+    // A station binary that exits at once with status 1.
+    let sup = Supervisor::new(plan, PathBuf::from("/bin/false"));
+    sup.start("alder").await.expect("start");
+    let exited = reaped_within(&sup, Duration::from_secs(10)).await;
+    assert_eq!(exited.len(), 1, "{exited:?}");
+    assert_eq!(exited[0].name, "alder");
+    assert_eq!(exited[0].station, Some(slug("alder")));
+    assert_eq!(exited[0].status.code(), Some(1));
+    assert!(!sup.is_running("alder").await, "alder is gone");
+    assert!(
+        sup.reap_exited().await.is_empty(),
+        "an exit is reported once"
+    );
+}
+
+#[tokio::test]
+async fn a_process_that_the_supervisor_stops_is_not_reported_as_an_exit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sup = running(dir.path(), &["alder", STANDBY]).await;
+    sup.kill("alder").await.expect("kill");
+    sup.stop(STANDBY, GRACEFUL_STOP).await.expect("stop");
+    assert!(
+        sup.reap_exited().await.is_empty(),
+        "a kill or a stop is no exit"
+    );
 }

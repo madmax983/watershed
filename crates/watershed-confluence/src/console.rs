@@ -74,10 +74,22 @@ async fn within<T>(fut: impl Future<Output = Result<T, autumn_web::wire::WireErr
 }
 
 /// Poll every station once.
+///
+/// First, a station whose process exited on its own goes dry. A station
+/// that never listens does not answer a poll, so without this it would
+/// stay starting.
 pub async fn poll_once(state: &AppState) {
     let Ok(console) = console(state) else {
         return;
     };
+    for exited in console.supervisor.reap_exited().await {
+        if let Some(station) = exited.station {
+            let now = now_ms();
+            console
+                .gauges
+                .update(&station, |s| s.apply(StationEvent::Killed, now));
+        }
+    }
     let plan = console.plan().clone();
     let mut tasks = tokio::task::JoinSet::new();
     for member in plan.stations().cloned() {
@@ -219,6 +231,10 @@ fn refused(err: impl std::fmt::Display) -> AutumnError {
 
 /// Kill, freeze, thaw or restart one station.
 ///
+/// The action and its gauge event run in their own task. When the client
+/// goes away, the server drops the handler, but not the task: a station
+/// that thaws never stays frozen on the map.
+///
 /// # Errors
 ///
 /// 403 from another origin; 404 for an unknown station or action; 409 if
@@ -232,32 +248,31 @@ pub async fn console_action(
 ) -> AutumnResult<Markup> {
     let console = console(&state)?;
     let station = station_slug(&console, &slug)?;
-    let sup = &console.supervisor;
-    let now = now_ms();
-    let event = match action.as_str() {
-        "kill" => {
-            sup.kill(station.as_str()).await.map_err(refused)?;
-            StationEvent::Killed
-        }
-        "freeze" => {
-            sup.freeze(station.as_str()).await.map_err(refused)?;
-            StationEvent::Freeze
-        }
-        "thaw" => {
-            sup.thaw(station.as_str()).await.map_err(refused)?;
-            StationEvent::Thaw
-        }
-        "restart" => {
-            sup.start(station.as_str()).await.map_err(refused)?;
-            StationEvent::RestoreStarted
-        }
-        other => {
-            return Err(AutumnError::not_found_msg(format!(
-                "no action named {other}"
-            )));
-        }
+    if !matches!(action.as_str(), "kill" | "freeze" | "thaw" | "restart") {
+        return Err(AutumnError::not_found_msg(format!(
+            "no action named {action}"
+        )));
+    }
+    let task = {
+        let console = Arc::clone(&console);
+        tokio::spawn(async move {
+            let sup = &console.supervisor;
+            let name = station.as_str();
+            let event = match action.as_str() {
+                "kill" => sup.kill(name).await.map(|()| StationEvent::Killed),
+                "freeze" => sup.freeze(name).await.map(|()| StationEvent::Freeze),
+                "thaw" => sup.thaw(name).await.map(|()| StationEvent::Thaw),
+                _ => sup.start(name).await.map(|()| StationEvent::RestoreStarted),
+            }
+            .map_err(refused)?;
+            let now = now_ms();
+            console.gauges.update(&station, |s| s.apply(event, now));
+            Ok::<(), AutumnError>(())
+        })
     };
-    console.gauges.update(&station, |s| s.apply(event, now));
+    task.await.map_err(|err| {
+        AutumnError::internal_server_error_msg(format!("the station action failed: {err}"))
+    })??;
     Ok(river_map(&map_view(&state, &console)))
 }
 

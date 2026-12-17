@@ -139,3 +139,43 @@ fn a_record_can_be_removed() {
     assert!(!records.remove(&session_key("abc")));
     assert!(records.is_empty());
 }
+
+/// Review round 2: an insert names each record it drops, so the origin
+/// can delete it at the edge.
+#[test]
+fn an_insert_names_the_records_it_drops() {
+    let records = SessionRecords::default();
+    let dead = session_key("dead");
+    assert!(
+        records
+            .insert_at(&dead, &SessionRecord::new("u", Vec::new(), 100), 50)
+            .is_empty()
+    );
+    let first = session_key("first");
+    let dropped = records.insert_at(&first, &SessionRecord::new("u", Vec::new(), 10_000), 100);
+    assert_eq!(dropped, vec![dead], "the dead record");
+    for n in 1..MAX_SESSION_RECORDS {
+        let expires = 20_000 + u64::try_from(n).expect("n");
+        let dropped = records.insert_at(
+            &session_key(&format!("s{n}")),
+            &SessionRecord::new("u", Vec::new(), expires),
+            100,
+        );
+        assert!(dropped.is_empty(), "{n}: the store is not full yet");
+    }
+    let dropped = records.insert_at(
+        &session_key("one-more"),
+        &SessionRecord::new("u", Vec::new(), 90_000),
+        100,
+    );
+    assert_eq!(dropped, vec![first], "the record that dies first");
+    let again = records.insert_at(
+        &session_key("one-more"),
+        &SessionRecord::new("u", Vec::new(), 90_001),
+        100,
+    );
+    assert!(
+        again.is_empty(),
+        "a new record under the same key drops none"
+    );
+}

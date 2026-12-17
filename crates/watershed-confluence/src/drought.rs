@@ -449,7 +449,8 @@ enum Handover {
 ///
 /// The operation runs in its own task. When the client goes away, the
 /// server drops the handler, but not the task: a takeover or a giveback
-/// never stops half way.
+/// never stops half way. The answer comes once the new process serves
+/// the station; the rewire of the stations upstream goes on after it.
 async fn handover(console: Arc<Console>, station: StationSlug, op: Handover) -> AutumnResult<()> {
     tokio::spawn(async move {
         let sup = &console.supervisor;

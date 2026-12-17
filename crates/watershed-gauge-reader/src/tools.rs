@@ -1,7 +1,9 @@
 //! The MCP tools and the sign-off page.
 //!
-//! `calibrate_gauge` pauses with two input requests: a form for the datum
-//! offset and a URL for the sign-off. Autumn seals the handler state and
+//! `calibrate_gauge` pauses with two input requests: first a form for the
+//! datum offset, then a URL for the sign-off. The desk stores the offset
+//! and the observed stage on the ticket before the URL is shown, so the
+//! hydrologist signs off those values. Autumn seals the handler state and
 //! refuses a replay with another caller, tool, argument set or an expired
 //! seal before the handler runs. The handler adds rules that Autumn does
 //! not enforce: a caller needs a known bearer token, the call continues
@@ -23,7 +25,7 @@ use serde_json::{Value, json};
 use crate::access::{Access, CallerId, HydrologistId, bearer};
 use crate::desk::{
     Calibration, DeskError, GaugeDesk, MAX_OFFSET_CM, OffsetCm, SignOffTicket, TICKET_BYTES,
-    TicketStatus,
+    TicketStatus, Values,
 };
 
 /// The key of the offset form.
@@ -139,8 +141,9 @@ fn read_offset(input: &McpInput) -> OffsetAnswer {
 }
 
 /// Ask for what is still missing. The state keeps the ticket and a valid
-/// offset, so the next round asks only for the rest. With no paused state
-/// the call cannot finish: the answer has the start URL and no state.
+/// offset, so the next round asks only for the rest. The sign-off URL
+/// comes only once the ticket holds the offset. With no paused state the
+/// call cannot finish: the answer has the start URL and no state.
 fn ask(
     desk: &GaugeDesk,
     station: &StationSlug,
@@ -160,7 +163,8 @@ fn ask(
             offset_schema(),
         );
     }
-    if !signed {
+    let offset_in = paused.is_some_and(|p| p.offset_cm.is_some());
+    if !signed && (paused.is_none() || offset_in) {
         asked = asked.elicit_url(
             SIGN_OFF_KEY,
             format!(
@@ -194,7 +198,8 @@ fn cancelled(input: &McpInput) -> bool {
 ///
 /// 401 with no known caller token. `InputRequired` (428 on a direct call)
 /// until the offset and the sign-off are in. 400 for a bad station slug.
-/// 409 when the reader declines. 503 when the desk is not installed.
+/// 409 when the reader declines, or when the offset differs from the
+/// offset on the ticket. 503 when the desk is not installed.
 #[post("/api/stations/{station}/calibrate")]
 #[api_doc(
     mcp,
@@ -239,7 +244,15 @@ pub async fn calibrate_gauge(
     let mut problem = None;
     if paused.offset_cm.is_none() {
         match read_offset(&input) {
-            OffsetAnswer::Valid(offset) => paused.offset_cm = Some(offset),
+            OffsetAnswer::Valid(offset) => {
+                let values = Values {
+                    observed_cm: request.observed_cm,
+                    offset,
+                };
+                desk.set_values(&paused.ticket, &station, values)
+                    .map_err(conflict)?;
+                paused.offset_cm = Some(offset);
+            }
             OffsetAnswer::Missing => {}
             OffsetAnswer::Invalid(why) => problem = Some(why),
         }
@@ -249,7 +262,7 @@ pub async fn calibrate_gauge(
         Some(offset) if signed => desk
             .complete(&paused.ticket, &station, request.observed_cm, offset)
             .map(Json)
-            .map_err(|e| AutumnError::conflict_msg(e.to_string()).into_response()),
+            .map_err(conflict),
         _ => Err(ask(
             &desk,
             &station,
@@ -284,6 +297,10 @@ pub async fn read_gauge(
     })
 }
 
+fn conflict(err: DeskError) -> Response {
+    AutumnError::conflict_msg(err.to_string()).into_response()
+}
+
 fn open_ticket(desk: &GaugeDesk, text: &str) -> Result<(SignOffTicket, StationSlug), Response> {
     let not_found = || AutumnError::not_found_msg(DeskError::UnknownTicket.to_string());
     let ticket = SignOffTicket::parse(text).map_err(|_| not_found().into_response())?;
@@ -306,7 +323,8 @@ pub async fn sign_off_start() -> Markup {
     }
 }
 
-/// The sign-off page of one ticket. The form asks for a desk key.
+/// The sign-off page of one ticket. It shows the values to sign off, and
+/// the form asks for a desk key. A ticket with no values has no form.
 ///
 /// # Errors
 ///
@@ -321,9 +339,21 @@ pub async fn sign_off_page(
 ) -> Result<Markup, Response> {
     let desk = desk(&state)?;
     let (ticket, station) = open_ticket(&desk, &ticket)?;
+    let Some(values) = desk.values(&ticket) else {
+        return Ok(html! {
+            h1 { "Sign off a gauge calibration" }
+            p { "Station: " strong { (station.as_str()) } }
+            p { "The agent has not sent the datum offset yet. There is nothing to sign off." }
+        });
+    };
     Ok(html! {
         h1 { "Sign off a gauge calibration" }
         p { "Station: " strong { (station.as_str()) } }
+        dl {
+            dt { "Observed stage" } dd { (values.observed_cm) " cm" }
+            dt { "Datum offset" } dd { (values.offset.get()) " cm" }
+            dt { "Corrected stage" } dd { (values.corrected_cm()) " cm" }
+        }
         form method="post" action={ "/sign-off/" (ticket.as_str()) } {
             @if let (Some(token), Some(field)) = (&csrf, &csrf_field) {
                 input type="hidden" name=(field.0) value=(token.token());
@@ -342,7 +372,8 @@ pub async fn sign_off_page(
 ///
 /// # Errors
 ///
-/// 401 with no valid desk key. 404 when the ticket is not open.
+/// 401 with no valid desk key. 404 when the ticket is not open. 409 when
+/// the ticket holds no values yet.
 #[post("/sign-off/{ticket}")]
 #[public]
 pub async fn sign_off(
@@ -353,9 +384,10 @@ pub async fn sign_off(
     let hydrologist = hydrologist(&state, &form.desk_key).await?;
     let desk = desk(&state)?;
     let (ticket, _) = open_ticket(&desk, &ticket)?;
-    let station = desk
-        .sign_off(&ticket, &hydrologist)
-        .map_err(|e| AutumnError::not_found_msg(e.to_string()).into_response())?;
+    let station = desk.sign_off(&ticket, &hydrologist).map_err(|e| match e {
+        DeskError::NoValues => conflict(e),
+        _ => AutumnError::not_found_msg(e.to_string()).into_response(),
+    })?;
     Ok(html! {
         h1 { "Signed off" }
         p {

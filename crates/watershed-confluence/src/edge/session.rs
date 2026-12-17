@@ -129,14 +129,23 @@ pub struct SessionRecords {
 }
 
 impl SessionRecords {
-    /// Store `record` under `key`, now.
-    pub fn insert(&self, key: &SessionKey, record: &SessionRecord) {
-        self.insert_at(key, record, crate::edge::now_secs());
+    /// Store `record` under `key`, now. Returns the keys of the records
+    /// that the insert dropped.
+    pub fn insert(&self, key: &SessionKey, record: &SessionRecord) -> Vec<SessionKey> {
+        self.insert_at(key, record, crate::edge::now_secs())
     }
 
-    /// Store `record` under `key` at `now` (Unix seconds).
-    pub fn insert_at(&self, key: &SessionKey, record: &SessionRecord, now: u64) {
+    /// Store `record` under `key` at `now` (Unix seconds). Returns the
+    /// keys of the records that the insert dropped: dead ones, and the one
+    /// that dies first when the store is full. A record that `key` held
+    /// before is replaced, not dropped.
+    pub fn insert_at(&self, key: &SessionKey, record: &SessionRecord, now: u64) -> Vec<SessionKey> {
         let mut records = self.records.write().unwrap_or_else(PoisonError::into_inner);
+        let mut dropped: Vec<SessionKey> = records
+            .iter()
+            .filter(|(k, r)| r.expires_at <= now && *k != key)
+            .map(|(k, _)| k.clone())
+            .collect();
         records.retain(|_, r| r.expires_at > now);
         records.remove(key);
         while records.len() >= MAX_SESSION_RECORDS {
@@ -144,12 +153,27 @@ impl SessionRecords {
                 .iter()
                 .min_by_key(|(_, r)| r.expires_at)
                 .map(|(k, _)| k.clone());
-            match first {
-                Some(k) => records.remove(&k),
-                None => break,
+            let Some(k) = first else {
+                break;
             };
+            records.remove(&k);
+            dropped.push(k);
         }
         records.insert(key.clone(), record.clone());
+        drop(records);
+        dropped
+    }
+
+    /// Each record that is live at `now`, by key.
+    #[must_use]
+    pub fn live(&self, now: u64) -> Vec<(SessionKey, SessionRecord)> {
+        self.records
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, r)| r.expires_at > now)
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect()
     }
 
     /// Remove the record under `key`. `true` when there was one.

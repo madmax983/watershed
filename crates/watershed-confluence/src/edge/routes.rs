@@ -11,9 +11,9 @@ use autumn_web::reexports::axum::http::HeaderMap;
 use basin::ids::StationSlug;
 use serde::Deserialize;
 
-use super::publish::{PublishEntry, PublishTarget, Shard};
+use super::publish::PublishTarget;
 use super::session::SessionRecord;
-use super::{PublishReport, SESSION_SHARD, SESSION_TTL, edge, now_secs};
+use super::{PublishReport, SESSION_TTL, edge, now_secs};
 
 /// The longest reader name.
 pub const USER_MAX_LEN: usize = 64;
@@ -104,6 +104,8 @@ fn cross_site(headers: &HeaderMap) -> bool {
 /// id, store its record, and publish the record to the edge store. Then go
 /// to the reader page.
 ///
+/// A publish that fails is sent again on the next sync.
+///
 /// The new id stops session fixation: a cookie set before sign-in never
 /// carries the claims. The record of the old id, if any, is removed.
 ///
@@ -144,15 +146,9 @@ pub async fn me_session(
         vec!["reader".to_owned()],
         now_secs().saturating_add(SESSION_TTL.as_secs()),
     );
-    let mut entries = Vec::new();
-    if let Some(old_key) = edge.sign_out(&old_id) {
-        entries.push(PublishEntry::delete(old_key.as_str()));
-    }
-    let key = edge.sign_in(&id, &record);
-    entries.push(PublishEntry::put(key.as_str(), record.to_bytes()));
-    if let Ok(shard) = Shard::new(SESSION_SHARD) {
-        edge.publish(shard, entries).await;
-    }
+    let _old_key = edge.sign_out(&old_id);
+    let _key = edge.sign_in(&id, &record);
+    edge.sync_sessions().await;
     Ok(Redirect::to(watershed_estuary::ME_PATH))
 }
 

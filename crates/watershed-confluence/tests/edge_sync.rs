@@ -12,10 +12,11 @@ use autumn_web::reexports::axum;
 use axum::extract::State;
 use axum::http::StatusCode;
 use base64::Engine as _;
-use edge_common::sample_view;
+use edge_common::{PASSWORD, READER, cookie_of, origin, sample_view, seeded};
 use tokio::sync::Notify;
 use watershed_confluence::edge::Edge;
 use watershed_confluence::edge::publish::{PUBLISH_PATH, PublishTarget};
+use watershed_confluence::edge::session::{SessionRecord, session_key};
 use watershed_ui::StationView;
 
 /// The longest wait for one step of a test.
@@ -42,6 +43,10 @@ impl FakeEdge {
     fn value(&self, key: &str) -> Option<StationView> {
         let bytes = self.store.lock().expect("lock").values.get(key)?.1.clone();
         StationView::parse(std::str::from_utf8(&bytes).ok()?)
+    }
+
+    fn raw(&self, key: &str) -> Option<Vec<u8>> {
+        Some(self.store.lock().expect("lock").values.get(key)?.1.clone())
     }
 
     fn requests(&self) -> Vec<String> {
@@ -78,15 +83,23 @@ async fn publish(State(edge): State<FakeEdge>, body: axum::body::Bytes) -> (Stat
     let (mut written, mut stale) = (0, 0);
     for entry in batch["entries"].as_array().expect("entries") {
         let key = entry["key"].as_str().expect("key").to_owned();
-        let value = base64::engine::general_purpose::STANDARD
-            .decode(entry["value_b64"].as_str().expect("value"))
-            .expect("base64");
         if store.values.get(&key).is_some_and(|(v, _)| *v > version) {
             stale += 1;
-        } else {
-            store.values.insert(key, (version, value));
-            written += 1;
+            continue;
         }
+        // A null value deletes the key.
+        match entry["value_b64"].as_str() {
+            Some(b64) => {
+                let value = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .expect("base64");
+                store.values.insert(key, (version, value));
+            }
+            None => {
+                store.values.remove(&key);
+            }
+        }
+        written += 1;
     }
     drop(store);
     (
@@ -186,5 +199,85 @@ async fn a_view_that_changes_during_a_sync_is_not_undone_by_the_older_one() {
         fake.value("birch"),
         Some(renamed("birch", "Birch new")),
         "the older view must not win"
+    );
+}
+
+/// Sign the seeded reader in through the origin route. Returns the store
+/// key of the new session.
+async fn sign_in_route(edge: &Edge) -> String {
+    let client = origin(edge);
+    let answer = client
+        .post("/me/session")
+        .form(&format!("user={READER}&password={PASSWORD}"))
+        .send()
+        .await;
+    answer.assert_status(303);
+    let cookie = cookie_of(&answer);
+    let id = cookie
+        .split_once('=')
+        .and_then(|(_, v)| v.split('.').next())
+        .expect("a session id");
+    session_key(id).as_str().to_owned()
+}
+
+/// Review round 2: a session record whose publish failed is sent again
+/// on the next sync.
+#[tokio::test]
+async fn a_session_record_that_the_target_refused_is_sent_on_the_next_sync() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    edge.set_target(target);
+    fake.set_failing(true);
+    let key = sign_in_route(&edge).await;
+    assert_eq!(fake.raw(&key), None);
+
+    fake.set_failing(false);
+    let _ = edge.sync().await;
+    let held = fake.raw(&key).expect("the edge store holds the record");
+    let record: SessionRecord = serde_json::from_slice(&held).expect("record");
+    assert_eq!(record.user_id, READER);
+
+    let before = fake.requests().len();
+    assert!(edge.sync().await.is_empty(), "nothing is left to send");
+    assert_eq!(fake.requests().len(), before);
+}
+
+/// Review round 2: a target set after a sign-in gets each live record.
+#[tokio::test]
+async fn a_target_set_after_a_sign_in_gets_the_live_records() {
+    let (target, fake) = fake_edge().await;
+    let edge = seeded();
+    let key = sign_in_route(&edge).await;
+    edge.set_target(target);
+    let _ = edge.sync().await;
+    assert!(fake.raw(&key).is_some(), "the edge store holds the record");
+}
+
+/// Review round 2: a record that the origin drops is deleted at the edge.
+#[tokio::test]
+async fn a_dropped_record_is_deleted_at_the_edge() {
+    let (target, fake) = fake_edge().await;
+    let edge = Edge::default();
+    edge.set_target(target);
+    // A record that died already: the next insert drops it.
+    let dead = edge.sign_in("dead-session", &SessionRecord::new("u", Vec::new(), 1));
+    let _ = edge.sync().await;
+    assert!(fake.raw(dead.as_str()).is_some(), "the edge got the record");
+
+    let live = edge.sign_in(
+        "live-session",
+        &SessionRecord::new("u", Vec::new(), u64::MAX / 2),
+    );
+    let _ = edge.sync().await;
+    assert!(fake.raw(live.as_str()).is_some());
+    assert_eq!(fake.raw(dead.as_str()), None, "the dropped record is gone");
+
+    let out = edge.sign_out("live-session").expect("a record");
+    assert_eq!(out, live);
+    let _ = edge.sync().await;
+    assert_eq!(
+        fake.raw(live.as_str()),
+        None,
+        "a sign-out deletes the record"
     );
 }

@@ -4,7 +4,9 @@
 //! capsule runs. It keeps its own edge store, fed from the polled gauges,
 //! so both lanes render the same view. It publishes each change to the edge
 //! host, signed, when a publish target is set, and sends a failed publish
-//! again on the next sync.
+//! again on the next sync. Session records go the same way: a sign-in, a
+//! sign-out and a record that the origin drops each wait in the sink
+//! until the target takes them.
 
 pub mod local;
 pub mod publish;
@@ -156,14 +158,64 @@ pub struct PublishReport {
     pub result: Result<PublishReceipt, String>,
 }
 
-/// One publish target and the version of each key that it has taken.
+/// A session put (`Some`) or delete (`None`) that waits for the target,
+/// and the version it got when it was queued.
+#[derive(Debug, Clone)]
+struct SessionChange {
+    value: Option<Vec<u8>>,
+    version: u64,
+}
+
+/// One publish target, the version of each key that it has taken, and
+/// the session changes that it has not taken yet.
 #[derive(Debug)]
 struct Sink {
     target: PublishTarget,
     published: Mutex<BTreeMap<String, u64>>,
+    sessions: Mutex<BTreeMap<SessionKey, SessionChange>>,
 }
 
 impl Sink {
+    const fn new(target: PublishTarget) -> Self {
+        Self {
+            target,
+            published: Mutex::new(BTreeMap::new()),
+            sessions: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Queue a put (`Some`) or a delete (`None`) of `key`. It replaces a
+    /// change of `key` that still waits.
+    fn queue(&self, key: &SessionKey, value: Option<Vec<u8>>) {
+        let change = SessionChange {
+            value,
+            version: next_version(),
+        };
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), change);
+    }
+
+    /// Each session change that waits.
+    fn pending(&self) -> Vec<(SessionKey, SessionChange)> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(k, c)| (k.clone(), c.clone()))
+            .collect()
+    }
+
+    /// The target took `version` of `key`. A newer change still waits.
+    fn taken(&self, key: &SessionKey, version: u64) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        if sessions.get(key).is_some_and(|c| c.version == version) {
+            sessions.remove(key);
+        }
+        drop(sessions);
+    }
+
     fn has(&self, key: &str, version: u64) -> bool {
         self.published
             .lock()
@@ -325,29 +377,50 @@ impl Edge {
             .clone()
     }
 
-    /// Set the publish target. The next sync sends it every view.
+    /// Set the publish target. The next sync sends it every view and
+    /// every live session record.
     pub fn set_target(&self, target: PublishTarget) {
-        let sink = Sink {
-            target,
-            published: Mutex::new(BTreeMap::new()),
-        };
-        *self.sink.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(sink));
+        // The write lock keeps a sign-in out until the new sink holds the
+        // records.
+        let mut slot = self.sink.write().unwrap_or_else(PoisonError::into_inner);
+        let sink = Sink::new(target);
+        for (key, record) in self.records.live(now_secs()) {
+            sink.queue(&key, Some(record.to_bytes()));
+        }
+        *slot = Some(Arc::new(sink));
+        drop(slot);
     }
 
-    /// Store a record for a new session, and return its key.
+    /// Store a record for a new session, and return its key. The target
+    /// gets the record, and a delete of each record that the store drops,
+    /// on the next sync.
     #[must_use]
     pub fn sign_in(&self, session_id: &str, record: &SessionRecord) -> SessionKey {
         let key = session::session_key(session_id);
-        self.records.insert(&key, record);
+        let sink = self.sink.read().unwrap_or_else(PoisonError::into_inner);
+        let dropped = self.records.insert(&key, record);
+        if let Some(sink) = sink.as_ref() {
+            for gone in &dropped {
+                sink.queue(gone, None);
+            }
+            sink.queue(&key, Some(record.to_bytes()));
+        }
+        drop(sink);
         key
     }
 
     /// Remove the record of session `session_id`. Returns its key when there
-    /// was one.
+    /// was one. The target gets the delete on the next sync.
     #[must_use]
     pub fn sign_out(&self, session_id: &str) -> Option<SessionKey> {
         let key = session::session_key(session_id);
-        self.records.remove(&key).then_some(key)
+        let sink = self.sink.read().unwrap_or_else(PoisonError::into_inner);
+        let removed = self.records.remove(&key);
+        if removed && let Some(sink) = sink.as_ref() {
+            sink.queue(&key, None);
+        }
+        drop(sink);
+        removed.then_some(key)
     }
 
     /// Keep a field note. Only the origin takes writes. The store keeps the
@@ -380,22 +453,11 @@ impl Edge {
             .collect()
     }
 
-    /// Publish one batch to the target, if one is set. The batch gets a new
-    /// version. A failure is logged and not sent again.
-    pub async fn publish(&self, shard: Shard, entries: Vec<PublishEntry>) -> Option<PublishReport> {
-        let sink = self.sink()?;
-        let batch = PublishBatch {
-            shard,
-            version: next_version(),
-            entries,
-        };
-        Some(send(&sink.target, &batch).await)
-    }
-
     /// Send each station view that the target does not have yet: a view
     /// that changed, a view whose publish failed, or each view after a new
     /// target. Each batch reads the value and its version when it is sent.
-    /// Returns one report per batch sent.
+    /// Then send each session change that waits. Returns one report per
+    /// batch sent.
     pub async fn sync(&self) -> Vec<PublishReport> {
         let Some(sink) = self.sink() else {
             return Vec::new();
@@ -422,7 +484,17 @@ impl Edge {
             }
             reports.push(report);
         }
+        reports.extend(send_sessions(&sink).await);
         reports
+    }
+
+    /// Send each session change that waits, and nothing else. A change
+    /// that fails waits for the next sync.
+    pub async fn sync_sessions(&self) -> Vec<PublishReport> {
+        match self.sink() {
+            Some(sink) => send_sessions(&sink).await,
+            None => Vec::new(),
+        }
     }
 
     /// Rebuild each station view from the console and store it. Returns
@@ -448,6 +520,33 @@ impl Edge {
         }
         changed
     }
+}
+
+/// Send each session change of `sink` that waits, one key per batch,
+/// with the version of the change. The edge store skips a change older
+/// than the one it holds, so the order of the batches does not matter.
+async fn send_sessions(sink: &Sink) -> Vec<PublishReport> {
+    let Ok(shard) = Shard::new(SESSION_SHARD) else {
+        return Vec::new();
+    };
+    let mut reports = Vec::new();
+    for (key, change) in sink.pending() {
+        let entry = change.value.map_or_else(
+            || PublishEntry::delete(key.as_str()),
+            |value| PublishEntry::put(key.as_str(), value),
+        );
+        let batch = PublishBatch {
+            shard: shard.clone(),
+            version: change.version,
+            entries: vec![entry],
+        };
+        let report = send(&sink.target, &batch).await;
+        if report.result.is_ok() {
+            sink.taken(&key, change.version);
+        }
+        reports.push(report);
+    }
+    reports
 }
 
 /// Sign `batch` now, send it to `target`, and log a failure.

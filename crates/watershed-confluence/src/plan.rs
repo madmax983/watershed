@@ -26,6 +26,9 @@ pub const LOG_LEVEL: &str = "info,autumn_web::iroh=debug";
 pub const LEASE_SECS: u64 = 3;
 /// The replication RPO, in seconds. The ship interval is half of it.
 pub const RPO_SECS: u64 = 2;
+/// The longest Unix socket path a process can bind, in bytes. `sun_path`
+/// holds 108 bytes, and the last one is the NUL.
+pub const MAX_SOCKET_PATH: usize = 107;
 /// The shutdown budget, in seconds. The dev profile gives one second,
 /// too short for the hydro fleet's shutdown hook.
 pub const SHUTDOWN_TIMEOUT_SECS: u64 = 10;
@@ -77,6 +80,16 @@ pub enum PlanError {
     /// A directory or a port could not be made.
     #[error("plan I/O: {0}")]
     Io(#[from] std::io::Error),
+    /// A Unix socket path in the run directory is too long to bind.
+    #[error(
+        "the socket path {path} has {len} bytes; the limit is {MAX_SOCKET_PATH}. Use a shorter run directory"
+    )]
+    SocketPath {
+        /// The socket path.
+        path: PathBuf,
+        /// Its length, in bytes.
+        len: usize,
+    },
     /// A key file could not be made or read.
     #[error("iroh key {path}: {message}")]
     Key {
@@ -115,14 +128,40 @@ fn cluster_secret(path: &Path) -> Result<String, PlanError> {
     Ok(std::fs::read_to_string(path)?.trim().to_owned())
 }
 
+/// The Unix socket of process `name` in `run_dir`.
+fn socket_in(run_dir: &Path, name: &str) -> PathBuf {
+    run_dir.join("sock").join(format!("{name}.sock"))
+}
+
+/// Refuse a socket path that `bind` cannot take. Without this check the
+/// process exits at start and never listens.
+fn check_socket(path: PathBuf) -> Result<(), PlanError> {
+    let len = path.as_os_str().len();
+    if len > MAX_SOCKET_PATH {
+        return Err(PlanError::SocketPath { path, len });
+    }
+    Ok(())
+}
+
 impl Plan {
     /// Make the plan in `run_dir`. Keys that exist are kept, so the
     /// identities stay the same from run to run. Ports are new each time.
     ///
     /// # Errors
     ///
-    /// Returns a [`PlanError`] if a directory, key or port cannot be made.
+    /// Returns [`PlanError::SocketPath`] if a socket path would be longer
+    /// than [`MAX_SOCKET_PATH`]; the plan then makes nothing. Returns
+    /// another [`PlanError`] if a directory, key or port cannot be made.
     pub fn create(run_dir: &Path, river: &River) -> Result<Self, PlanError> {
+        // Every process but the confluence binds a socket.
+        for name in river
+            .topo_order()
+            .iter()
+            .map(StationSlug::as_str)
+            .chain(["standby", "operator", "stranger"])
+        {
+            check_socket(socket_in(run_dir, name))?;
+        }
         let keys = run_dir.join("keys");
         std::fs::create_dir_all(&keys)?;
         std::fs::create_dir_all(run_dir.join("sock"))?;
@@ -356,9 +395,7 @@ impl Plan {
     /// The Unix socket that replaces a station's TCP listener.
     #[must_use]
     pub fn socket_path(&self, member: &Member) -> PathBuf {
-        self.run_dir
-            .join("sock")
-            .join(format!("{}.sock", member.name))
+        socket_in(&self.run_dir, &member.name)
     }
 
     /// `id@127.0.0.1:port`, the cluster seed form.

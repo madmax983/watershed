@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use autumn_web::AppState;
@@ -15,7 +16,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use thiserror::Error;
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use watershed_station::api::{Downstream, rewire_endpoint};
 
 use crate::plan::{Member, MemberKind, Plan};
@@ -101,6 +102,18 @@ pub enum SupervisorError {
     },
 }
 
+/// A process that exited when the supervisor did not stop it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exited {
+    /// The process name.
+    pub name: String,
+    /// The station that the process served, if any. A waiting standby
+    /// serves none.
+    pub station: Option<StationSlug>,
+    /// How the process ended.
+    pub status: ExitStatus,
+}
+
 /// Starts and stops the processes of one basin.
 #[derive(Debug)]
 pub struct Supervisor {
@@ -109,9 +122,11 @@ pub struct Supervisor {
     children: Mutex<BTreeMap<String, Child>>,
     /// Stations a standby took over: station slug to process name.
     serving: std::sync::Mutex<BTreeMap<String, String>>,
-    /// Held for the whole of a start, a takeover or a giveback. Each one
-    /// checks `serving`, then acts; no other one may act in between.
-    ops: Mutex<()>,
+    /// Held for the whole of a start, a takeover, a giveback or the rewire
+    /// after a thaw. Each one checks `serving`, then acts; no other one
+    /// may act in between. A takeover or a giveback hands its guard to
+    /// the task that moves the upstream stations.
+    ops: Arc<Mutex<()>>,
     /// The confluence's app state, once it runs. Without it the supervisor
     /// cannot call a station, so it moves no downstream.
     link: Link,
@@ -126,7 +141,7 @@ impl Supervisor {
             station_bin,
             children: Mutex::new(BTreeMap::new()),
             serving: std::sync::Mutex::new(BTreeMap::new()),
-            ops: Mutex::new(()),
+            ops: Arc::new(Mutex::new(())),
             link: Link::default(),
         }
     }
@@ -204,10 +219,12 @@ impl Supervisor {
             .member(name)
             .ok_or_else(|| SupervisorError::Unknown(name.to_owned()))?;
         let mut children = self.children.lock().await;
-        if let Some(child) = children.get_mut(name)
-            && matches!(child.try_wait(), Ok(None))
-        {
-            return Ok(());
+        if let Some(child) = children.get_mut(name) {
+            match child.try_wait() {
+                Ok(None) => return Ok(()),
+                Ok(Some(status)) => log_exit(name, status),
+                Err(_) => {}
+            }
         }
         let io = |source| SupervisorError::Io {
             name: name.to_owned(),
@@ -248,6 +265,70 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Take process `name` out of the table, if it runs. With the child
+    /// out of the table, [`Self::reap_exited`] cannot report the exit that
+    /// the caller causes.
+    async fn take_running(&self, name: &str) -> Result<Child, SupervisorError> {
+        if self.plan.member(name).is_none() {
+            return Err(SupervisorError::Unknown(name.to_owned()));
+        }
+        let mut children = self.children.lock().await;
+        let mut child = children
+            .remove(name)
+            .ok_or_else(|| SupervisorError::NotRunning(name.to_owned()))?;
+        drop(children);
+        match child.try_wait() {
+            Ok(None) => Ok(child),
+            Ok(Some(status)) => {
+                log_exit(name, status);
+                Err(SupervisorError::NotRunning(name.to_owned()))
+            }
+            Err(source) => Err(SupervisorError::Io {
+                name: name.to_owned(),
+                source,
+            }),
+        }
+    }
+
+    /// Remove each process that exited on its own, log its status, and
+    /// give it to the caller. A process that the supervisor kills or stops
+    /// is not in the result. Each exit is given once.
+    pub async fn reap_exited(&self) -> Vec<Exited> {
+        let mut children = self.children.lock().await;
+        let gone: Vec<(String, ExitStatus)> = children
+            .iter_mut()
+            .filter_map(|(name, child)| match child.try_wait() {
+                Ok(Some(status)) => Some((name.clone(), status)),
+                Ok(None) | Err(_) => None,
+            })
+            .collect();
+        for (name, _) in &gone {
+            children.remove(name);
+        }
+        drop(children);
+        gone.into_iter()
+            .map(|(name, status)| {
+                log_exit(&name, status);
+                Exited {
+                    station: self.served_station(&name),
+                    name,
+                    status,
+                }
+            })
+            .collect()
+    }
+
+    /// The station that process `name` serves now: its own slug for a
+    /// station that the standby does not serve, the taken-over station
+    /// for the standby.
+    fn served_station(&self, name: &str) -> Option<StationSlug> {
+        self.plan
+            .stations()
+            .filter_map(Member::slug)
+            .find(|slug| self.served_by(slug) == name)
+            .cloned()
+    }
+
     async fn pid(&self, name: &str) -> Result<Pid, SupervisorError> {
         if self.plan.member(name).is_none() {
             return Err(SupervisorError::Unknown(name.to_owned()));
@@ -281,12 +362,15 @@ impl Supervisor {
     ///
     /// Returns a [`SupervisorError`] if the process is not running.
     pub async fn kill(&self, name: &str) -> Result<(), SupervisorError> {
+        let mut child = self.take_running(name).await?;
         // A frozen process still dies on SIGKILL.
-        self.signal(name, Signal::SIGKILL).await?;
-        let child = self.children.lock().await.remove(name);
-        if let Some(mut child) = child {
-            let _status = child.wait().await;
-        }
+        let killed = child.start_kill();
+        let _status = child.wait().await;
+        killed.map_err(|source| SupervisorError::Io {
+            name: name.to_owned(),
+            source,
+        })?;
+        tracing::info!(process = name, "supervisor: killed");
         Ok(())
     }
 
@@ -301,23 +385,31 @@ impl Supervisor {
 
     /// Continue a frozen process (SIGCONT).
     ///
+    /// A frozen station misses the rewire calls of a takeover or a
+    /// giveback. So a task then gives each station that this process
+    /// serves its downstream. The task waits for `ops`: it reads `serving`
+    /// only between two takeovers or givebacks, never during one.
+    ///
     /// # Errors
     ///
     /// Returns a [`SupervisorError`] if the process is not running.
-    pub async fn thaw(&self, name: &str) -> Result<(), SupervisorError> {
+    pub async fn thaw(self: &Arc<Self>, name: &str) -> Result<(), SupervisorError> {
         self.signal(name, Signal::SIGCONT).await?;
-        // A frozen station misses the rewire calls of a takeover or a
-        // giveback. Give each station this process serves its downstream.
-        let served: Vec<StationSlug> = self
-            .plan
-            .stations()
-            .filter_map(Member::slug)
-            .filter(|slug| self.served_by(slug) == name)
-            .cloned()
-            .collect();
-        for slug in served {
-            self.rewire(&slug).await;
-        }
+        let me = Arc::clone(self);
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            let _op = me.ops.lock().await;
+            let served: Vec<StationSlug> = me
+                .plan
+                .stations()
+                .filter_map(Member::slug)
+                .filter(|slug| me.served_by(slug) == name)
+                .cloned()
+                .collect();
+            for slug in served {
+                me.rewire(&slug).await;
+            }
+        });
         Ok(())
     }
 
@@ -329,17 +421,21 @@ impl Supervisor {
     ///
     /// Returns a [`SupervisorError`] if the process is not running.
     pub async fn stop(&self, name: &str, deadline: Duration) -> Result<(), SupervisorError> {
+        let mut child = self.take_running(name).await?;
+        let pid = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .map(Pid::from_raw);
         // A frozen process cannot handle SIGTERM until it continues.
-        self.signal(name, Signal::SIGCONT).await?;
-        self.signal(name, Signal::SIGTERM).await?;
-        let child = self.children.lock().await.remove(name);
-        if let Some(mut child) = child
-            && tokio::time::timeout(deadline, child.wait()).await.is_err()
-        {
+        let asked = pid.is_some_and(|pid| {
+            kill(pid, Signal::SIGCONT).is_ok() && kill(pid, Signal::SIGTERM).is_ok()
+        });
+        if !asked || tokio::time::timeout(deadline, child.wait()).await.is_err() {
             tracing::warn!(process = name, "supervisor: no exit after SIGTERM; killing");
             let _killed = child.start_kill();
             let _status = child.wait().await;
         }
+        tracing::info!(process = name, "supervisor: stopped");
         Ok(())
     }
 
@@ -368,10 +464,6 @@ impl Supervisor {
         Some(self.plan.iroh_url(member))
     }
 
-    /// Point each station upstream of `slug` at the process that serves
-    /// `slug` now. Each call is tried until [`REWIRE_DEADLINE`]. A station
-    /// that does not answer (dead or frozen) is logged and left; a station
-    /// that starts later gets the right URL from [`Self::start`].
     /// Point `slug`'s process at the process that serves its downstream
     /// now. Tried until [`REWIRE_DEADLINE`]; a failure is logged.
     async fn rewire(&self, slug: &StationSlug) {
@@ -396,6 +488,11 @@ impl Supervisor {
         }
     }
 
+    /// Point each station upstream of `slug` at the process that serves
+    /// `slug` now. Each call is tried until [`REWIRE_DEADLINE`]. A station
+    /// that does not answer (dead or frozen) is logged and left; a station
+    /// that starts later gets the right URL from [`Self::start`], and a
+    /// frozen one from [`Self::thaw`].
     async fn rewire_upstream(&self, slug: &StationSlug) {
         let Some(state) = self.link.0.get() else {
             tracing::warn!(
@@ -451,14 +548,20 @@ impl Supervisor {
     /// first open, once the station's slot lease lapses and the standby
     /// claims the slots under a new epoch.
     ///
-    /// Then each station upstream sends its flow to the standby.
+    /// The call returns once the standby serves the station. Then a task
+    /// points each station upstream at the standby. The task holds `ops`
+    /// until it ends, so the next takeover or giveback waits for it.
     ///
     /// # Errors
     ///
     /// Returns a [`SupervisorError`] for a name that is not a station or a
     /// standby that serves another station.
-    pub async fn takeover(&self, slug: &StationSlug) -> Result<(), SupervisorError> {
-        let _op = self.ops.lock().await;
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "the guard goes to the rewire task at the end"
+    )]
+    pub async fn takeover(self: &Arc<Self>, slug: &StationSlug) -> Result<(), SupervisorError> {
+        let op = Arc::clone(&self.ops).lock_owned().await;
         let vars = self
             .plan
             .successor_env(slug)
@@ -489,23 +592,39 @@ impl Supervisor {
             station = slug.as_str(),
             "supervisor: the standby takes over"
         );
-        self.rewire_upstream(slug).await;
+        self.rewire_upstream_later(slug, op);
         Ok(())
+    }
+
+    /// Run [`Self::rewire_upstream`] in a task that holds `op` until it
+    /// ends. A dropped request cannot stop it.
+    fn rewire_upstream_later(self: &Arc<Self>, slug: &StationSlug, op: OwnedMutexGuard<()>) {
+        let me = Arc::clone(self);
+        let slug = slug.clone();
+        tokio::spawn(async move {
+            me.rewire_upstream(&slug).await;
+            drop(op);
+        });
     }
 
     /// The standby gives station `slug` back to its own process.
     ///
     /// The standby stops gracefully, so its last frames and log records
     /// ship and it releases the slots. The station starts on an empty
-    /// volume and restores both fleets. The standby waits again. Each
-    /// station upstream sends its flow to the station's own process again.
+    /// volume and restores both fleets. The standby waits again. Then a
+    /// task points each station upstream at the station's own process
+    /// again, as after [`Self::takeover`].
     ///
     /// # Errors
     ///
     /// Returns [`SupervisorError::NotTakenOver`] when the standby does not
     /// serve the station, or the error of a stop or a start.
-    pub async fn giveback(&self, slug: &StationSlug) -> Result<(), SupervisorError> {
-        let _op = self.ops.lock().await;
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "the guard goes to the rewire task at the end"
+    )]
+    pub async fn giveback(self: &Arc<Self>, slug: &StationSlug) -> Result<(), SupervisorError> {
+        let op = Arc::clone(&self.ops).lock_owned().await;
         if self.successor_of(slug).is_none() {
             return Err(SupervisorError::NotTakenOver(slug.as_str().to_owned()));
         }
@@ -521,7 +640,7 @@ impl Supervisor {
         self.start_locked(slug.as_str()).await?;
         self.start_locked(STANDBY).await?;
         tracing::info!(station = slug.as_str(), "supervisor: the station is back");
-        self.rewire_upstream(slug).await;
+        self.rewire_upstream_later(slug, op);
         Ok(())
     }
 
@@ -548,6 +667,11 @@ impl Supervisor {
         }
         children.clear();
     }
+}
+
+/// Log how process `name` ended, when the supervisor did not end it.
+fn log_exit(name: &str, status: ExitStatus) {
+    tracing::warn!(process = name, %status, "supervisor: the process exited");
 }
 
 /// Call `rewire` on one station until it answers or [`REWIRE_DEADLINE`]

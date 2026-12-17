@@ -3,7 +3,7 @@
 //! This test starts the real binaries. Nothing is mocked. Every wait polls
 //! for a state with a deadline.
 
-#![allow(clippy::expect_used, reason = "tests")]
+#![allow(clippy::expect_used, clippy::panic, reason = "tests")]
 
 mod common;
 
@@ -53,20 +53,26 @@ fn rain(socket: &std::path::Path, mm: u32) -> Option<u64> {
     serde_json::from_str::<Value>(&body).ok()?["discharge_lps"].as_u64()
 }
 
-/// Rain on both headwaters above cedar, then check that `below` carries
-/// their sum: it has heard both reports since the rain. Re-rain on each
-/// poll, because a report that fails is sent again only with the next
-/// reading.
-fn flow_reaches(
-    alder: &std::path::Path,
-    birch: &std::path::Path,
-    mm: u32,
-    below: &std::path::Path,
-) -> bool {
-    let (Some(a), Some(b)) = (rain(alder, mm), rain(birch, 1)) else {
-        return false;
-    };
-    discharge(below) == Some(a + b)
+/// Poll `f` until it gives a value. Panics with `what` after `deadline`.
+fn until_some<T>(what: &str, deadline: Duration, f: impl Fn() -> Option<T>) -> T {
+    let end = std::time::Instant::now() + deadline;
+    while std::time::Instant::now() < end {
+        if let Some(value) = f() {
+            return value;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// Rain on both headwaters above cedar until each takes the rain. Returns
+/// the sum of their discharges. A rain sets the rain, so a second try
+/// gives the same discharge. After this the test only polls: a report
+/// that is lost is not sent again by a new reading.
+fn rain_once(alder: &std::path::Path, birch: &std::path::Path, mm: u32) -> u64 {
+    let a = until_some("alder to take the rain", DEADLINE, || rain(alder, mm));
+    let b = until_some("birch to take the rain", DEADLINE, || rain(birch, 1));
+    a + b
 }
 
 fn store_open(socket: &std::path::Path) -> bool {
@@ -91,7 +97,7 @@ fn a_takeover_is_safe_to_refuse_and_a_giveback_safe_to_abandon() {
         store_open(&alder) && store_open(&birch)
     });
 
-    let (status, page) = basin.post("/console/stations/alder/takeover", None);
+    let (status, page) = basin.handover("/console/stations/alder/takeover");
     assert_eq!(status, 200, "{page}");
     assert!(!answers(&alder), "alder is dead");
 
@@ -165,16 +171,18 @@ fn a_mid_station_takeover_carries_the_upstream_flow() {
     basin.wait_for("the stores above and at cedar", DEADLINE, |_| {
         store_open(&alder) && store_open(&birch) && store_open(&cedar)
     });
+    let sum = rain_once(&alder, &birch, 2);
     basin.wait_for("cedar to hear alder and birch", DEADLINE, |_| {
-        flow_reaches(&alder, &birch, 2, &cedar)
+        discharge(&cedar) == Some(sum)
     });
 
-    let (status, page) = basin.post("/console/stations/cedar/takeover", None);
+    // No rain from here on: the successor gets the flow from the rewire.
+    let (status, page) = basin.handover("/console/stations/cedar/takeover");
     assert_eq!(status, 200, "{page}");
     assert!(!answers(&cedar), "cedar is dead");
     assert_eq!(ledger(&basin, "cedar")["served_by"], "standby");
     basin.wait_for("the successor to hear alder and birch", DEADLINE, |_| {
-        flow_reaches(&alder, &birch, 7, &standby)
+        discharge(&standby) == Some(sum)
     });
     basin.wait_for("cedar to flow from the standby", DEADLINE, |b| {
         state(b, "cedar") == "flowing"
@@ -191,7 +199,7 @@ fn a_mid_station_takeover_carries_the_upstream_flow() {
     basin.wait_for(
         "the restored cedar to hear alder and birch",
         DEADLINE,
-        |_| flow_reaches(&alder, &birch, 11, &cedar),
+        |_| discharge(&cedar) == Some(sum),
     );
 }
 
@@ -209,14 +217,24 @@ fn a_station_thawed_after_a_takeover_sends_to_the_successor() {
         basin.socket("cedar"),
         basin.socket("standby"),
     );
+    basin.wait_for("the stores above and at cedar", DEADLINE, |_| {
+        store_open(&alder) && store_open(&birch) && store_open(&cedar)
+    });
+    let sum = rain_once(&alder, &birch, 2);
     basin.wait_for("cedar to hear alder and birch", DEADLINE, |_| {
-        store_open(&cedar) && flow_reaches(&alder, &birch, 2, &cedar)
+        discharge(&cedar) == Some(sum)
     });
 
     let (status, page) = basin.post("/console/stations/alder/freeze", None);
     assert!(status < 400, "{status} {page}");
-    let (status, page) = basin.post("/console/stations/cedar/takeover", None);
+    let (status, page) = basin.handover("/console/stations/cedar/takeover");
     assert_eq!(status, 200, "{page}");
+    // The takeover answers once the standby serves cedar. The rewire of
+    // the frozen alder goes on after the answer.
+    assert!(
+        !basin.log().contains("did not take its new downstream"),
+        "the takeover waited for the rewire calls"
+    );
     // Thaw only after the rewire call to the frozen alder gives up.
     basin.wait_for("the rewire of the frozen alder to give up", DEADLINE, |b| {
         b.log().contains("did not take its new downstream")
@@ -225,6 +243,6 @@ fn a_station_thawed_after_a_takeover_sends_to_the_successor() {
     assert!(status < 400, "{status} {page}");
 
     basin.wait_for("the successor to hear the thawed alder", DEADLINE, |_| {
-        flow_reaches(&alder, &birch, 5, &standby)
+        discharge(&standby) == Some(sum)
     });
 }
