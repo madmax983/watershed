@@ -6,6 +6,7 @@ Entries 11, 20, 22, 23 and 24 are in act2_basin.py.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import re
@@ -342,8 +343,12 @@ def _traced_basin(work: Path, trace: Path, procs: list) -> bool:
     until six stations flow, then rain once. True when the rain is taken."""
     port = free_port()
     env = clean_env("AUTUMN_", "WATERSHED_")
+    # A Unix socket path holds at most 107 bytes. The work directory can be
+    # deep (a CI checkout), so the run directory goes in the system temp.
+    run_dir = Path(tempfile.mkdtemp(prefix="ws-r14-"))
+    atexit.register(shutil.rmtree, run_dir, ignore_errors=True)
     env.update({
-        "WATERSHED_RUN_DIR": str(work / "basin-run"),
+        "WATERSHED_RUN_DIR": str(run_dir),
         "WATERSHED_STATION_BIN": str(TARGET / "debug" / "watershed-station"),
         "AUTUMN_SERVER__PORT": str(port),
         "AUTUMN_SERVER__HOST": "127.0.0.1",
