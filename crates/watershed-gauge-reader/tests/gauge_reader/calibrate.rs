@@ -163,7 +163,7 @@ fn assert_refused(out: &Value, why: &str) {
 // ── round 1 ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn round_one_asks_for_the_offset_and_the_sign_off() {
+async fn round_one_asks_for_the_offset_and_round_two_for_the_sign_off() {
     let r = reader();
     let out = first_round(&r).await;
     let result = &out["result"];
@@ -175,15 +175,32 @@ async fn round_one_asks_for_the_offset_and_the_sign_off() {
         "integer"
     );
     assert_eq!(offset["requestedSchema"]["required"][0], "offset_cm");
-    let sign_off = &result["inputRequests"]["sign_off"]["params"];
-    assert_eq!(sign_off["mode"], "url", "{out}");
-    let _ = ticket_of(&out);
+    assert!(
+        result["inputRequests"].get("sign_off").is_none(),
+        "no sign-off URL before the desk holds the offset: {out}"
+    );
     let state = state_of(&out);
     let token = state.as_str().expect("requestState");
     assert!(
         !token.contains("upper-ford"),
         "the state is sealed: {token}"
     );
+
+    let second = retry(
+        &r,
+        ADA,
+        "calibrate_gauge",
+        calibrate_args("upper-ford", 120),
+        state,
+        -7,
+    )
+    .await;
+    let result = &second["result"];
+    assert_eq!(result["resultType"], "input_required", "{second}");
+    assert!(result["inputRequests"].get("offset").is_none(), "{second}");
+    let sign_off = &result["inputRequests"]["sign_off"]["params"];
+    assert_eq!(sign_off["mode"], "url", "{second}");
+    let _ = ticket_of(&second);
 }
 
 #[tokio::test]
@@ -255,8 +272,8 @@ async fn a_bad_station_slug_is_a_tool_error() {
 #[tokio::test]
 async fn the_retry_completes_after_the_sign_off() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let out = retry(
         &r,
         ADA,
@@ -292,7 +309,6 @@ async fn the_retry_completes_after_the_sign_off() {
 async fn the_offset_range_ends_at_500() {
     let r = reader();
     let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
     let args = calibrate_args("upper-ford", 120);
     let out = retry(
         &r,
@@ -310,8 +326,18 @@ async fn the_offset_range_ends_at_500() {
     assert!(message.contains("501"), "{out}");
     assert!(
         out["result"]["inputRequests"].get("sign_off").is_none(),
-        "the sign-off is done; ask only for the offset: {out}"
+        "no sign-off before a valid offset: {out}"
     );
+    let out = retry(
+        &r,
+        ADA,
+        "calibrate_gauge",
+        args.clone(),
+        state_of(&out),
+        500,
+    )
+    .await;
+    sign_off(&r, &ticket_of(&out)).await;
     let out = retry(&r, ADA, "calibrate_gauge", args, state_of(&out), 500).await;
     assert_eq!(completed(&out)["corrected_cm"], 620);
 }
@@ -319,32 +345,35 @@ async fn the_offset_range_ends_at_500() {
 #[tokio::test]
 async fn a_retry_before_the_sign_off_asks_again_for_the_sign_off_only() {
     let r = reader();
-    let first = first_round(&r).await;
+    let (_, out) = offered(&r, 4).await;
     let args = calibrate_args("upper-ford", 120);
-    let out = retry(
-        &r,
+    // The offset is in the sealed state now; the client answers only the URL.
+    let only_url = |state: Value| {
+        json!({
+            "inputResponses": { "sign_off": { "action": "accept" } },
+            "requestState": state,
+        })
+    };
+    let again = call(
+        &r.client,
         ADA,
         "calibrate_gauge",
         args.clone(),
-        state_of(&first),
-        4,
+        only_url(state_of(&out)),
+        &both_modes(),
     )
     .await;
-    let result = &out["result"];
-    assert_eq!(result["resultType"], "input_required", "{out}");
-    assert!(result["inputRequests"].get("offset").is_none(), "{out}");
-    assert_eq!(ticket_of(&out), ticket_of(&first), "the same ticket");
-    sign_off(&r, &ticket_of(&out)).await;
-    // The offset is in the sealed state now; the client answers only the URL.
+    let result = &again["result"];
+    assert_eq!(result["resultType"], "input_required", "{again}");
+    assert!(result["inputRequests"].get("offset").is_none(), "{again}");
+    assert_eq!(ticket_of(&again), ticket_of(&out), "the same ticket");
+    sign_off(&r, &ticket_of(&again)).await;
     let done = call(
         &r.client,
         ADA,
         "calibrate_gauge",
         args,
-        json!({
-            "inputResponses": { "sign_off": { "action": "accept" } },
-            "requestState": state_of(&out),
-        }),
+        only_url(state_of(&again)),
         &both_modes(),
     )
     .await;
@@ -354,8 +383,8 @@ async fn a_retry_before_the_sign_off_asks_again_for_the_sign_off_only() {
 #[tokio::test]
 async fn a_declined_offset_cancels_the_calibration() {
     let r = reader();
-    let first = first_round(&r).await;
-    let ticket = ticket_of(&first);
+    let (first, second) = offered(&r, 3).await;
+    let ticket = ticket_of(&second);
     let out = call(
         &r.client,
         ADA,
@@ -400,8 +429,8 @@ async fn answers_without_a_sealed_state_start_round_one_again() {
 #[tokio::test]
 async fn a_completed_state_cannot_complete_again() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, 2).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let args = calibrate_args("upper-ford", 120);
     let out = retry(
         &r,
@@ -415,7 +444,55 @@ async fn a_completed_state_cannot_complete_again() {
     let _ = completed(&out);
     let again = retry(&r, ADA, "calibrate_gauge", args, state_of(&first), 2).await;
     assert_eq!(again["result"]["resultType"], "input_required", "{again}");
-    assert_ne!(ticket_of(&again), ticket_of(&first), "a new ticket");
+    assert!(
+        again["result"]["inputRequests"].get("offset").is_some(),
+        "round 1 again, with a new ticket: {again}"
+    );
+    assert_ne!(state_of(&again), state_of(&first), "a new state");
+}
+
+/// Round 1, then round 2 with `offset_cm`. The desk holds the values
+/// now, and round 2 shows the sign-off URL.
+async fn offered(r: &Reader, offset_cm: i64) -> (Value, Value) {
+    let first = first_round(r).await;
+    let second = retry(
+        r,
+        ADA,
+        "calibrate_gauge",
+        calibrate_args("upper-ford", 120),
+        state_of(&first),
+        offset_cm,
+    )
+    .await;
+    (first, second)
+}
+
+/// Review round 2: the hydrologist signs off on the values the desk
+/// holds. A retry with the round-1 state and another offset after the
+/// sign-off is refused.
+#[tokio::test]
+async fn an_offset_that_changes_after_the_sign_off_is_refused() {
+    let r = reader();
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
+    let args = calibrate_args("upper-ford", 120);
+    let out = retry(
+        &r,
+        ADA,
+        "calibrate_gauge",
+        args.clone(),
+        state_of(&first),
+        300,
+    )
+    .await;
+    assert_eq!(out["result"]["isError"], true, "{out}");
+    let text = out["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains("differ"), "{out}");
+    // The values that the hydrologist saw still complete.
+    let done = retry(&r, ADA, "calibrate_gauge", args, state_of(&second), -7).await;
+    assert_eq!(completed(&done)["offset_cm"], -7, "{done}");
 }
 
 // ── refused replays (I-8) ───────────────────────────────────────────────
@@ -423,8 +500,8 @@ async fn a_completed_state_cannot_complete_again() {
 #[tokio::test]
 async fn a_replay_by_another_caller_is_refused() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let out = retry(
         &r,
         MALLORY,
@@ -440,8 +517,8 @@ async fn a_replay_by_another_caller_is_refused() {
 #[tokio::test]
 async fn a_replay_into_another_tool_is_refused() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let out = retry(
         &r,
         ADA,
@@ -457,8 +534,8 @@ async fn a_replay_into_another_tool_is_refused() {
 #[tokio::test]
 async fn a_replay_with_other_arguments_is_refused() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     for args in [
         calibrate_args("upper-ford", 121),
         calibrate_args("lower-weir", 120),
@@ -471,8 +548,8 @@ async fn a_replay_with_other_arguments_is_refused() {
 #[tokio::test]
 async fn the_same_arguments_in_another_key_order_are_the_same_call() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let reordered = json!({ "body": { "observed_cm": 120 }, "station": "upper-ford" });
     let out = retry(&r, ADA, "calibrate_gauge", reordered, state_of(&first), -7).await;
     assert_eq!(completed(&out)["corrected_cm"], 113);
@@ -481,8 +558,8 @@ async fn the_same_arguments_in_another_key_order_are_the_same_call() {
 #[tokio::test]
 async fn a_replay_after_the_expiry_is_refused() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let ttl = u64::try_from(autumn_web::mcp::STATE_TTL_SECS).expect("ttl");
     r.clock.advance(Duration::from_secs(ttl + 1));
     let out = retry(
@@ -500,8 +577,8 @@ async fn a_replay_after_the_expiry_is_refused() {
 #[tokio::test]
 async fn a_replay_at_the_last_second_of_the_ttl_completes() {
     let r = reader();
-    let first = first_round(&r).await;
-    sign_off(&r, &ticket_of(&first)).await;
+    let (first, second) = offered(&r, -7).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let ttl = u64::try_from(autumn_web::mcp::STATE_TTL_SECS).expect("ttl");
     r.clock.advance(Duration::from_secs(ttl));
     let out = retry(
@@ -565,10 +642,10 @@ async fn a_state_that_is_not_a_seal_is_refused() {
 // ── the sign-off page ───────────────────────────────────────────────────
 
 #[tokio::test]
-async fn the_sign_off_page_names_the_station() {
+async fn the_sign_off_page_names_the_station_and_shows_the_values() {
     let r = reader();
-    let first = first_round(&r).await;
-    let ticket = ticket_of(&first);
+    let (_, second) = offered(&r, -7).await;
+    let ticket = ticket_of(&second);
     let page = r
         .client
         .get(&format!("/sign-off/{}", ticket.as_str()))
@@ -576,6 +653,9 @@ async fn the_sign_off_page_names_the_station() {
         .await;
     page.assert_status(200);
     page.assert_body_contains("upper-ford");
+    page.assert_body_contains("120 cm");
+    page.assert_body_contains("-7 cm");
+    page.assert_body_contains("113 cm");
 }
 
 #[tokio::test]
@@ -604,8 +684,8 @@ async fn an_unknown_or_malformed_ticket_has_no_sign_off_page() {
 #[tokio::test]
 async fn the_sign_off_url_alone_does_not_sign_off() {
     let r = reader();
-    let first = first_round(&r).await;
-    let path = format!("/sign-off/{}", ticket_of(&first).as_str());
+    let (first, second) = offered(&r, 5).await;
+    let path = format!("/sign-off/{}", ticket_of(&second).as_str());
     r.client
         .post(&path)
         .form("")
@@ -654,10 +734,10 @@ async fn the_sign_off_url_alone_does_not_sign_off() {
 #[tokio::test]
 async fn the_sign_off_page_asks_for_a_desk_key() {
     let r = reader();
-    let first = first_round(&r).await;
+    let (_, second) = offered(&r, 5).await;
     let page = r
         .client
-        .get(&format!("/sign-off/{}", ticket_of(&first).as_str()))
+        .get(&format!("/sign-off/{}", ticket_of(&second).as_str()))
         .send()
         .await;
     page.assert_status(200);
@@ -693,7 +773,7 @@ async fn an_unknown_caller_is_refused() {
 #[tokio::test]
 async fn direct_calls_open_no_ticket_and_close_none() {
     let r = reader();
-    let first = first_round(&r).await;
+    let (_, second) = offered(&r, 5).await;
     for _ in 0..1025 {
         let resp = r
             .client
@@ -704,14 +784,14 @@ async fn direct_calls_open_no_ticket_and_close_none() {
             .await;
         assert_eq!(resp.status.as_u16(), 428);
     }
-    sign_off(&r, &ticket_of(&first)).await;
+    sign_off(&r, &ticket_of(&second)).await;
 }
 
 /// security#6: one caller cannot close the open tickets of another.
 #[tokio::test]
 async fn one_caller_cannot_close_the_tickets_of_another() {
     let r = reader();
-    let first = first_round(&r).await;
+    let (first, second) = offered(&r, 1).await;
     for _ in 0..=MAX_OPEN_TICKETS_PER_CALLER {
         let out = call(
             &r.client,
@@ -724,7 +804,7 @@ async fn one_caller_cannot_close_the_tickets_of_another() {
         .await;
         assert_eq!(out["result"]["resultType"], "input_required", "{out}");
     }
-    sign_off(&r, &ticket_of(&first)).await;
+    sign_off(&r, &ticket_of(&second)).await;
     let out = retry(
         &r,
         ADA,

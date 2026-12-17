@@ -5,6 +5,10 @@
 //! is not proof that the user signed off. The desk is that proof: a
 //! hydrologist with a desk key signs off on the page, the desk records who,
 //! and the tool reads the record.
+//!
+//! A ticket holds the values that the hydrologist signs off: the observed
+//! stage and the datum offset. The agent sends them once, before the
+//! sign-off URL is shown. The desk refuses other values after that.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -42,6 +46,15 @@ pub enum DeskError {
     /// The ticket is open, but nobody signed it off.
     #[error("the calibration has no sign-off")]
     NotSignedOff,
+    /// The ticket has no values yet, so there is nothing to sign off.
+    #[error("the calibration has no datum offset yet")]
+    NoValues,
+    /// The values differ from the values that the ticket holds.
+    #[error(
+        "the observed stage and the offset differ from the values on the ticket; \
+         a hydrologist signs off only those values"
+    )]
+    ValuesChanged,
 }
 
 /// A datum offset, in centimetres. The value is `-500..=500`.
@@ -146,6 +159,23 @@ pub enum TicketStatus {
     SignedOff,
 }
 
+/// The values of one calibration: what the hydrologist signs off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Values {
+    /// The stage that the reader saw on the staff gauge, in centimetres.
+    pub observed_cm: u32,
+    /// The datum offset.
+    pub offset: OffsetCm,
+}
+
+impl Values {
+    /// The observed stage plus the offset, in centimetres.
+    #[must_use]
+    pub fn corrected_cm(self) -> i64 {
+        i64::from(self.observed_cm) + i64::from(self.offset.get())
+    }
+}
+
 /// One finished calibration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Calibration {
@@ -165,6 +195,7 @@ pub struct Calibration {
 struct Ticket {
     station: StationSlug,
     owner: CallerId,
+    values: Option<Values>,
     signed_off_by: Option<HydrologistId>,
 }
 
@@ -247,6 +278,7 @@ impl GaugeDesk {
             Ticket {
                 station: station.clone(),
                 owner: owner.clone(),
+                values: None,
                 signed_off_by: None,
             },
         );
@@ -275,11 +307,48 @@ impl GaugeDesk {
         self.book().tickets.get(ticket).map(|t| t.station.clone())
     }
 
-    /// `hydrologist` signs off `ticket`. Returns its station.
+    /// Put the values of the calibration on `ticket`. The first values
+    /// stay: the same values again are accepted, other values are not.
     ///
     /// # Errors
     ///
-    /// [`DeskError::UnknownTicket`] when the ticket is not open.
+    /// [`DeskError::UnknownTicket`] when the ticket is not open for
+    /// `station`, and [`DeskError::ValuesChanged`] when the ticket holds
+    /// other values.
+    pub fn set_values(
+        &self,
+        ticket: &SignOffTicket,
+        station: &StationSlug,
+        values: Values,
+    ) -> Result<(), DeskError> {
+        let mut book = self.book();
+        let open = book
+            .tickets
+            .get_mut(ticket)
+            .filter(|t| &t.station == station)
+            .ok_or(DeskError::UnknownTicket)?;
+        match open.values {
+            None => open.values = Some(values),
+            Some(held) if held == values => {}
+            Some(_) => return Err(DeskError::ValuesChanged),
+        }
+        drop(book);
+        Ok(())
+    }
+
+    /// The values on an open ticket, once the agent sent them.
+    #[must_use]
+    pub fn values(&self, ticket: &SignOffTicket) -> Option<Values> {
+        self.book().tickets.get(ticket).and_then(|t| t.values)
+    }
+
+    /// `hydrologist` signs off `ticket` and the values it holds. Returns
+    /// its station.
+    ///
+    /// # Errors
+    ///
+    /// [`DeskError::UnknownTicket`] when the ticket is not open, and
+    /// [`DeskError::NoValues`] when it holds no values yet.
     pub fn sign_off(
         &self,
         ticket: &SignOffTicket,
@@ -290,6 +359,9 @@ impl GaugeDesk {
             .tickets
             .get_mut(ticket)
             .ok_or(DeskError::UnknownTicket)?;
+        if open.values.is_none() {
+            return Err(DeskError::NoValues);
+        }
         open.signed_off_by = Some(hydrologist.clone());
         let station = open.station.clone();
         drop(book);
@@ -306,7 +378,9 @@ impl GaugeDesk {
     /// # Errors
     ///
     /// [`DeskError::UnknownTicket`] when the ticket is not open for
-    /// `station`, and [`DeskError::NotSignedOff`] when nobody signed it off.
+    /// `station`, [`DeskError::NotSignedOff`] when nobody signed it off,
+    /// and [`DeskError::ValuesChanged`] when `observed_cm` or `offset` is
+    /// not the value that was signed off.
     pub fn complete(
         &self,
         ticket: &SignOffTicket,
@@ -321,13 +395,20 @@ impl GaugeDesk {
             .filter(|t| &t.station == station)
             .ok_or(DeskError::UnknownTicket)?;
         let signed_off_by = open.signed_off_by.clone().ok_or(DeskError::NotSignedOff)?;
+        let values = Values {
+            observed_cm,
+            offset,
+        };
+        if open.values != Some(values) {
+            return Err(DeskError::ValuesChanged);
+        }
         book.tickets.remove(ticket);
         let calibration = Calibration {
             station: station.clone(),
             signed_off_by,
             observed_cm,
             offset_cm: offset.get(),
-            corrected_cm: i64::from(observed_cm) + i64::from(offset.get()),
+            corrected_cm: values.corrected_cm(),
         };
         book.calibrations
             .insert(station.clone(), calibration.clone());

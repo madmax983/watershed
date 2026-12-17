@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// How long a request waits for its answer.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a takeover or a giveback may take to answer: a graceful stop
+/// of the standby (30 s), then a start and the rewire calls.
+const HANDOVER_TIMEOUT: Duration = Duration::from_mins(1);
+
 /// A running basin. Dropping it stops the confluence; stations follow.
 pub struct Basin {
     child: Child,
@@ -54,8 +60,12 @@ fn free_port() -> u16 {
 impl Basin {
     /// Start the confluence, which starts every station.
     pub fn start() -> Self {
+        Self::start_with(&station_bin_path())
+    }
+
+    /// Start the confluence with `station` as the station binary.
+    pub fn start_with(station: &Path) -> Self {
         let confluence = PathBuf::from(env!("CARGO_BIN_EXE_watershed-confluence"));
-        let station = station_bin_path();
         let dir = tempfile::tempdir().expect("tempdir");
         let port = free_port();
         let log = std::fs::File::create(dir.path().join("confluence.log")).expect("log");
@@ -87,10 +97,27 @@ impl Basin {
 
     /// Send one request. Returns status and body.
     pub fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+        self.request_within(method, path, body, READ_TIMEOUT)
+    }
+
+    /// POST a takeover or a giveback. A giveback stops the standby
+    /// gracefully, so the read timeout is longer than its worst case.
+    pub fn handover(&self, path: &str) -> (u16, String) {
+        self.request_within("POST", path, None, HANDOVER_TIMEOUT)
+    }
+
+    /// Send one request; wait up to `read_timeout` for the answer.
+    pub fn request_within(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        read_timeout: Duration,
+    ) -> (u16, String) {
         let Ok(mut stream) = TcpStream::connect(&self.addr) else {
             return (0, String::new());
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_read_timeout(Some(read_timeout));
         let body = body.unwrap_or("");
         let req = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\

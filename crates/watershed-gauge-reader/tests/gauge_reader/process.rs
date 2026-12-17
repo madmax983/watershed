@@ -56,7 +56,8 @@ fn retry_extra(state: &Value) -> Value {
 
 const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
 
-/// Round 1. Returns the result and the path of the sign-off page.
+/// Round 1, then round 2 with the offset. Returns the round-1 result and
+/// the path of the sign-off page, which round 2 shows.
 fn round_one(r: &GaugeReader) -> (Value, String) {
     let first = call(
         r,
@@ -66,7 +67,15 @@ fn round_one(r: &GaugeReader) -> (Value, String) {
         &json!({}),
     );
     assert_eq!(first["result"]["resultType"], "input_required", "{first}");
-    let url = first["result"]["inputRequests"]["sign_off"]["params"]["url"]
+    let second = call(
+        r,
+        ADA,
+        "calibrate_gauge",
+        &args("upper-ford", 200),
+        &retry_extra(&first["result"]["requestState"]),
+    );
+    assert_eq!(second["result"]["resultType"], "input_required", "{second}");
+    let url = second["result"]["inputRequests"]["sign_off"]["params"]["url"]
         .as_str()
         .expect("sign-off url");
     let path = url
@@ -76,7 +85,7 @@ fn round_one(r: &GaugeReader) -> (Value, String) {
     (first, path)
 }
 
-/// Round 1, then Grace signs off on the page the URL names.
+/// Rounds 1 and 2, then Grace signs off on the page the URL names.
 fn paused(r: &GaugeReader) -> Value {
     let (first, path) = round_one(r);
     let signed: Reply = r.request("POST", &path, &[FORM], Some(&grace_form()));

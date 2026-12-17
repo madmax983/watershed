@@ -4,6 +4,7 @@ use basin::ids::StationSlug;
 use watershed_gauge_reader::access::{CallerId, HydrologistId};
 use watershed_gauge_reader::desk::{
     DeskError, GaugeDesk, MAX_OPEN_TICKETS_PER_CALLER, OffsetCm, SignOffTicket, TicketStatus,
+    Values,
 };
 
 fn slug(s: &str) -> StationSlug {
@@ -20,6 +21,13 @@ fn grace() -> HydrologistId {
 
 fn ticket(byte: u8) -> SignOffTicket {
     SignOffTicket::from_bytes([byte; 16])
+}
+
+fn values(observed_cm: u32, offset_cm: i64) -> Values {
+    Values {
+        observed_cm,
+        offset: OffsetCm::new(offset_cm).expect("offset"),
+    }
 }
 
 #[test]
@@ -75,6 +83,8 @@ fn a_calibration_completes_only_after_the_sign_off() {
     let station = slug("upper-ford");
     let t = ticket(2);
     desk.open(&t, &station, &ada());
+    desk.set_values(&t, &station, values(120, -7))
+        .expect("values");
     assert_eq!(desk.status(&t, &station), Some(TicketStatus::Open));
     let offset = OffsetCm::new(-7).expect("offset");
     assert_eq!(
@@ -98,6 +108,8 @@ fn a_ticket_is_used_once() {
     let station = slug("upper-ford");
     let t = ticket(3);
     desk.open(&t, &station, &ada());
+    desk.set_values(&t, &station, values(10, 1))
+        .expect("values");
     desk.sign_off(&t, &grace()).expect("sign off");
     let offset = OffsetCm::new(1).expect("offset");
     desk.complete(&t, &station, 10, offset).expect("first");
@@ -113,6 +125,12 @@ fn a_ticket_belongs_to_one_station() {
     let desk = GaugeDesk::new("http://localhost");
     let t = ticket(4);
     desk.open(&t, &slug("upper-ford"), &ada());
+    desk.set_values(&t, &slug("upper-ford"), values(1, 0))
+        .expect("values");
+    assert_eq!(
+        desk.set_values(&t, &slug("lower-weir"), values(1, 0)),
+        Err(DeskError::UnknownTicket)
+    );
     desk.sign_off(&t, &grace()).expect("sign off");
     let other = slug("lower-weir");
     assert_eq!(desk.status(&t, &other), None);
@@ -147,11 +165,64 @@ fn a_negative_corrected_stage_is_kept() {
     let station = slug("dry-gully");
     let t = ticket(7);
     desk.open(&t, &station, &ada());
+    desk.set_values(&t, &station, values(3, -500))
+        .expect("values");
     desk.sign_off(&t, &grace()).expect("sign off");
     let done = desk
         .complete(&t, &station, 3, OffsetCm::new(-500).expect("offset"))
         .expect("complete");
     assert_eq!(done.corrected_cm, -497);
+}
+
+#[test]
+fn a_ticket_with_no_values_cannot_be_signed_off() {
+    let desk = GaugeDesk::new("http://localhost");
+    let station = slug("upper-ford");
+    let t = ticket(8);
+    desk.open(&t, &station, &ada());
+    assert_eq!(desk.values(&t), None);
+    assert_eq!(desk.sign_off(&t, &grace()), Err(DeskError::NoValues));
+    assert_eq!(desk.status(&t, &station), Some(TicketStatus::Open));
+}
+
+/// Review round 2: the hydrologist signs off the values on the ticket.
+/// The first values stay; other values are refused, before and after the
+/// sign-off, and so is a completion with other values.
+#[test]
+fn the_values_on_a_ticket_do_not_change() {
+    let desk = GaugeDesk::new("http://localhost");
+    let station = slug("upper-ford");
+    let t = ticket(9);
+    desk.open(&t, &station, &ada());
+    desk.set_values(&t, &station, values(120, -7))
+        .expect("values");
+    desk.set_values(&t, &station, values(120, -7))
+        .expect("the same values again");
+    assert_eq!(
+        desk.set_values(&t, &station, values(120, 300)),
+        Err(DeskError::ValuesChanged)
+    );
+    desk.sign_off(&t, &grace()).expect("sign off");
+    assert_eq!(
+        desk.set_values(&t, &station, values(120, 300)),
+        Err(DeskError::ValuesChanged)
+    );
+    for (observed, offset) in [(120, 300), (121, -7)] {
+        assert_eq!(
+            desk.complete(
+                &t,
+                &station,
+                observed,
+                OffsetCm::new(offset).expect("offset")
+            ),
+            Err(DeskError::ValuesChanged)
+        );
+    }
+    assert_eq!(desk.values(&t), Some(values(120, -7)));
+    let done = desk
+        .complete(&t, &station, 120, OffsetCm::new(-7).expect("offset"))
+        .expect("complete");
+    assert_eq!(done.corrected_cm, 113);
 }
 
 fn numbered(n: usize) -> SignOffTicket {

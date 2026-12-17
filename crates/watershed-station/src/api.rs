@@ -3,8 +3,9 @@
 //! `Level` is the contract that Act 6 breaks: the `canary` feature stops the
 //! station from sending `stage_cm`.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use autumn_web::cluster::ClusterHandle;
 use autumn_web::http::Client;
@@ -22,6 +23,18 @@ pub const COVERAGE_LIMIT: u32 = 500;
 
 /// Name of the cluster counter that holds the basin total.
 pub const BASIN_TOTAL: &str = "basin_readings";
+
+/// How long a station tries to send one report downstream. It covers a
+/// successor that boots, waits for the old slot lease to lapse, and
+/// restores its store.
+pub const SEND_DEADLINE: Duration = Duration::from_mins(1);
+/// How long one downstream report may take.
+const SEND_CALL: Duration = Duration::from_secs(5);
+/// The first pause after a failed report. Each next pause is twice as
+/// long, up to [`SEND_MAX_PAUSE`].
+const SEND_FIRST_PAUSE: Duration = Duration::from_millis(100);
+/// The longest pause between two tries of one report.
+const SEND_MAX_PAUSE: Duration = Duration::from_secs(2);
 
 /// The level of one station at one instant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, WireShape)]
@@ -81,6 +94,9 @@ pub struct Wiring {
     confluence: Option<String>,
     /// One report at a time, so reports cannot arrive out of order.
     send_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The number of the newest send. An older send that fails stops:
+    /// the newer one sends the latest level.
+    latest_send: Arc<AtomicU64>,
 }
 
 impl Wiring {
@@ -92,6 +108,7 @@ impl Wiring {
             downstream: Arc::new(RwLock::new(downstream)),
             confluence,
             send_lock: Arc::default(),
+            latest_send: Arc::default(),
         }
     }
 
@@ -217,33 +234,77 @@ wire_client! { name = DownstreamClient, endpoints = [report_flow_endpoint] }
 
 /// Send this station's discharge to the next station downstream.
 ///
-/// The call goes in the background. Sends take turns, and each send reads
-/// the level when its turn comes, so the last report is the latest level.
-/// A failure is logged; the next reading sends the level again.
+/// The call goes in the background. Sends take turns, and each try reads
+/// the URL and the level when its turn comes, so the last report is the
+/// latest level at the latest downstream. A failed report is tried again,
+/// with a longer pause each time, until [`SEND_DEADLINE`]. A newer send
+/// stops an older one, so at most one send tries again at a time.
 fn send_downstream(state: &AppState) {
     let Some(wiring) = state.extension::<Wiring>() else {
         return;
     };
+    let ticket = wiring.latest_send.fetch_add(1, Ordering::SeqCst) + 1;
     let http = Client::from_state(state);
     let state = state.clone();
     tokio::spawn(async move {
-        let _turn = wiring.send_lock.lock().await;
-        // Read the URL in turn: a send after a rewire goes to the new one.
-        let Some(url) = wiring.downstream() else {
-            return;
-        };
-        let client = DownstreamClient::new(url, http);
-        let Some(level) = state.extension::<StationCore>().and_then(|c| c.level()) else {
-            return;
-        };
-        let report = FlowReport {
-            from: level.station,
-            discharge_lps: level.discharge_lps,
-        };
-        if let Err(err) = client.report_flow(report).await {
-            tracing::warn!(error = %err, "station: the downstream report failed");
+        let end = tokio::time::Instant::now() + SEND_DEADLINE;
+        let mut pause = SEND_FIRST_PAUSE;
+        loop {
+            match try_report(&wiring, ticket, &http, &state).await {
+                Tried::Sent | Tried::Superseded | Tried::Nothing => return,
+                Tried::Failed => {}
+            }
+            if tokio::time::Instant::now() + pause >= end {
+                tracing::warn!("station: the downstream report failed until the deadline");
+                return;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(SEND_MAX_PAUSE);
         }
     });
+}
+
+/// What one try of a downstream report did.
+enum Tried {
+    /// The downstream took the report.
+    Sent,
+    /// A newer send carries the latest level.
+    Superseded,
+    /// There is no downstream or no level to send.
+    Nothing,
+    /// The report did not arrive.
+    Failed,
+}
+
+/// Send the level now, in turn, unless a newer send waits.
+async fn try_report(wiring: &Wiring, ticket: u64, http: &Client, state: &AppState) -> Tried {
+    let _turn = wiring.send_lock.lock().await;
+    if wiring.latest_send.load(Ordering::SeqCst) != ticket {
+        return Tried::Superseded;
+    }
+    // Read the URL in turn: a send after a rewire goes to the new one.
+    let Some(url) = wiring.downstream() else {
+        return Tried::Nothing;
+    };
+    let Some(level) = state.extension::<StationCore>().and_then(|c| c.level()) else {
+        return Tried::Nothing;
+    };
+    let client = DownstreamClient::new(url, http.clone());
+    let report = FlowReport {
+        from: level.station,
+        discharge_lps: level.discharge_lps,
+    };
+    match tokio::time::timeout(SEND_CALL, client.report_flow(report)).await {
+        Ok(Ok(_)) => Tried::Sent,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "station: the downstream report failed; it is tried again");
+            Tried::Failed
+        }
+        Err(_) => {
+            tracing::warn!("station: the downstream report timed out; it is tried again");
+            Tried::Failed
+        }
+    }
 }
 
 /// The station's current level.

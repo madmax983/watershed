@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use basin::ids::StationSlug;
 use basin::river::River;
-use watershed_confluence::plan::{MemberKind, Plan};
+use watershed_confluence::plan::{MemberKind, Plan, PlanError};
 
 fn plan(dir: &std::path::Path) -> Plan {
     Plan::create(dir, &River::watershed()).expect("plan")
@@ -376,4 +376,45 @@ fn base_urls_name_each_process_that_serves_the_app() {
     let cedar = plan.member("cedar").expect("cedar");
     assert_eq!(urls.get("cedar"), Some(&plan.iroh_url(cedar)));
     assert!(!urls.values().any(|u| u.contains(&plan.stranger().id)));
+}
+
+/// A run directory of `len` bytes under `base`.
+fn run_dir_of(base: &std::path::Path, len: usize) -> std::path::PathBuf {
+    let base_len = base.as_os_str().len() + 1;
+    assert!(len > base_len, "the base is too long for this test");
+    base.join("r".repeat(len - base_len))
+}
+
+/// `<run dir>/sock/stranger.sock`: 19 bytes after the run directory.
+const SOCKET_TAIL: usize = "/sock/stranger.sock".len();
+
+#[test]
+fn a_run_dir_whose_sockets_pass_the_sun_path_limit_is_refused() {
+    // Regression: in CI a deep run directory gave 108-byte socket paths.
+    // Those stations never listened, and the console showed them
+    // starting for ever.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = run_dir_of(dir.path(), 108 - SOCKET_TAIL);
+    let err = Plan::create(&run, &River::watershed()).expect_err("the sockets are too long");
+    assert!(
+        matches!(&err, PlanError::SocketPath { len: 108, .. }),
+        "{err}"
+    );
+    assert!(err.to_string().contains("107"), "{err}");
+    assert!(!run.exists(), "a refused plan makes nothing");
+}
+
+#[test]
+fn a_socket_path_of_107_bytes_is_accepted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = run_dir_of(dir.path(), 107 - SOCKET_TAIL);
+    let plan = Plan::create(&run, &River::watershed()).expect("107 bytes fit");
+    let longest = plan
+        .members()
+        .iter()
+        .chain([plan.stranger()])
+        .filter(|m| m.kind != MemberKind::Confluence)
+        .map(|m| plan.socket_path(m).as_os_str().len())
+        .max();
+    assert_eq!(longest, Some(107));
 }
