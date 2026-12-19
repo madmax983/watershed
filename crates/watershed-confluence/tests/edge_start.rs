@@ -2,7 +2,7 @@
 //!
 //! `AUTUMN_EDGE_PUBLISH_URL` and `AUTUMN_EDGE_PUBLISH_SECRET` set a publish
 //! target at start. The confluence is a real process; the edge host is a
-//! fake on loopback in this test. Each station is `/bin/false`. Dropping
+//! fake on loopback in this test. Each station is `false`. Dropping
 //! the basin stops the confluence.
 
 #![allow(clippy::expect_used, clippy::panic, reason = "tests")]
@@ -30,7 +30,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn start(url: &str, secret: &str) -> Basin {
     Basin::start_with_env(
-        Path::new("/bin/false"),
+        Path::new("false"),
         &[
             ("AUTUMN_EDGE_PUBLISH_URL", url),
             ("AUTUMN_EDGE_PUBLISH_SECRET", secret),
@@ -116,7 +116,7 @@ fn a_bad_start_target_stops_the_confluence() {
         ),
     ] {
         let mut basin = Basin::spawn(
-            Path::new("/bin/false"),
+            Path::new("false"),
             &[
                 ("AUTUMN_EDGE_PUBLISH_URL", url),
                 ("AUTUMN_EDGE_PUBLISH_SECRET", secret),

@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+crates/watershed-confluence/static/
+!xtask/
+!xtask/Cargo.toml
+!xtask/src/
+!xtask/src/**

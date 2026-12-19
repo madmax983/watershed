@@ -5,6 +5,7 @@
 //! and `WATERSHED_EDGE_HOSTS` (publish target hosts beside loopback, comma
 //! separated). `AUTUMN_EDGE_PUBLISH_URL` and `AUTUMN_EDGE_PUBLISH_SECRET`
 //! set a publish target at start; its host must be loopback or listed.
+//! `WATERSHED_PACING=shared-cpu` slows background polls and cluster pushes.
 //! Autumn reads `AUTUMN_SERVER__PORT` and its other usual variables.
 //!
 //! The reader password and the admin token are in
@@ -22,7 +23,7 @@ use basin::river::River;
 use watershed_confluence::edge::Edge;
 use watershed_confluence::edge::seed::{SEED_FILE, Seed};
 use watershed_confluence::edge::target::EdgeTarget;
-use watershed_confluence::plan::Plan;
+use watershed_confluence::plan::{Pacing, Plan};
 use watershed_confluence::supervisor::Supervisor;
 
 fn station_bin() -> anyhow::Result<PathBuf> {
@@ -61,7 +62,13 @@ fn edge(run_dir: &std::path::Path) -> anyhow::Result<Edge> {
 async fn run() -> anyhow::Result<()> {
     let run_dir = std::env::var("WATERSHED_RUN_DIR").unwrap_or_else(|_| ".watershed".to_owned());
     let run_dir = std::path::absolute(run_dir).context("run dir")?;
-    let plan = Plan::create(&run_dir, &River::watershed()).context("make the plan")?;
+    let pacing = match std::env::var("WATERSHED_PACING").as_deref() {
+        Ok("local") | Err(std::env::VarError::NotPresent) => Pacing::Local,
+        Ok("shared-cpu") => Pacing::SharedCpu,
+        _ => anyhow::bail!("WATERSHED_PACING must be local or shared-cpu"),
+    };
+    let plan =
+        Plan::create_with_pacing(&run_dir, &River::watershed(), pacing).context("make the plan")?;
     let edge = edge(&run_dir)?;
     watershed_confluence::write_static_files().context("write static files")?;
     plan.write_env_files().context("write the env files")?;

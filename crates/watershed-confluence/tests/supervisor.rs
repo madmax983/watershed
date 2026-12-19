@@ -170,7 +170,7 @@ async fn a_process_that_exits_on_its_own_is_reaped_once_with_its_status() {
     let dir = tempfile::tempdir().expect("tempdir");
     let plan = Plan::create(&dir.path().join("run"), &River::watershed()).expect("plan");
     // A station binary that exits at once with status 1.
-    let sup = Supervisor::new(plan, PathBuf::from("/bin/false"));
+    let sup = Supervisor::new(plan, PathBuf::from("false"));
     sup.start("alder").await.expect("start");
     let exited = reaped_within(&sup, Duration::from_secs(10)).await;
     assert_eq!(exited.len(), 1, "{exited:?}");

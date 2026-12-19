@@ -49,6 +49,10 @@ python3 -m unittest discover -s tools/tests -t .
 tools/basin.sh
 ```
 
+```bash
+cargo xtask fly-console
+```
+
 `tools/basin.sh` starts the basin (R1). `./verify.sh` with no flag also runs
 the drill (step 6), the Durable Object stage and the PITCH matrix over both
 drill runs (step 7, R11).

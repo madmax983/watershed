@@ -27,6 +27,31 @@ station at the standby, and back to the station after the giveback. While
 the standby serves a station, the other takeover buttons are disabled and the
 console says which station the standby serves.
 
+## Run the basin on Fly.io
+
+`watershed-demo` runs the confluence, six stations and a standby on one
+Fly Machine. The `basin_data` volume holds the station data and the edge seed.
+The shared CPU setting uses one-second cluster pushes and gauge polls.
+It reads coverage every two seconds. The console shows the result of each action.
+
+Run this command to deploy an update to the existing app.
+
+```bash
+fly deploy --ha=false --no-public-ips --volume-initial-size 1
+```
+
+Add `--local-only` to build the image with Docker on your computer.
+
+The console listens on loopback inside the Machine. Use your Fly login to
+open an SSH tunnel from your computer.
+
+```bash
+cargo xtask fly-console
+```
+
+Open <http://127.0.0.1:3300/console>. Keep the tunnel running while you use
+the console. Press Ctrl+C to close the tunnel.
+
 ## Access
 
 - The console, `/api/*` and the supervisor routes answer only a direct

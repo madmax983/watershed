@@ -73,7 +73,7 @@ impl ConfigLoader for ConfluenceLoader {
     }
 }
 
-/// Write the Watershed stylesheets into Autumn's `static/` directory.
+/// Write the Watershed assets into Autumn's `static/` directory.
 ///
 /// Autumn serves `/static/*` from `<AUTUMN_MANIFEST_DIR>/static`, or from
 /// `static/` under this crate in a cargo build. The files come from
@@ -91,6 +91,7 @@ pub fn write_static_files() -> std::io::Result<std::path::PathBuf> {
     for path in [
         watershed_ui::TOKENS_CSS_PATH,
         watershed_ui::WATERSHED_CSS_PATH,
+        watershed_ui::CONSOLE_JS_PATH,
     ] {
         let Some(bytes) = watershed_ui::asset(path) else {
             continue;

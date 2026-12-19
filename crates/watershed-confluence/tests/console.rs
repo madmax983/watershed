@@ -131,7 +131,12 @@ async fn the_console_page_and_a_client_without_a_browser_still_reach_the_supervi
     );
     let rain = f.client.post("/console/rain");
     let rain = from_browser(rain, Some("same-origin"), Some(OWN));
-    assert_eq!(rain.send().await.status.as_u16(), 200);
+    let response = rain.send().await;
+    response.assert_status(200);
+    assert_eq!(
+        response.header("x-watershed-action-warning"),
+        Some("No headwater confirmed the readings.")
+    );
 }
 
 #[tokio::test]
@@ -158,6 +163,9 @@ async fn the_console_shows_the_standby_and_a_restart_for_each_station() {
     let html = page.text();
     assert!(html.contains(r#"id="standby""#), "no standby: {html}");
     assert!(html.contains("Standby"), "{html}");
+    assert!(html.contains("Standby: checking connection"));
+    assert!(html.contains(r#"id="console-action-status" class="action-status" role="status""#));
+    assert!(html.contains(r#"src="/static/js/watershed-console.js""#));
     for slug in STATIONS {
         let restart = format!(r#"hx-post="/console/stations/{slug}/restart""#);
         assert!(html.contains(&restart), "no restart for {slug}");
@@ -219,7 +227,13 @@ async fn the_act_three_controls_still_answer_a_client_without_a_browser() {
         ("sketches", 502),
     ];
     for ((name, req), (_, status)) in act_three_posts(&f).into_iter().zip(want) {
-        let got = from_browser(req, None, None).send().await.status.as_u16();
-        assert_eq!(got, status, "{name}");
+        let response = from_browser(req, None, None).send().await;
+        assert_eq!(response.status.as_u16(), status, "{name}");
+        if name == "flood" {
+            assert_eq!(
+                response.header("x-watershed-action-warning"),
+                Some("No headwater confirmed the readings.")
+            );
+        }
     }
 }
