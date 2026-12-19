@@ -44,7 +44,10 @@ fn shared_cpu_paces_all_members_and_keeps_local_defaults() {
     let local = plan(dir.path());
     let shared = Plan::create_with_pacing(dir.path(), &River::watershed(), Pacing::SharedCpu)
         .expect("shared CPU plan");
-    for (plan, push, suspicion) in [(&local, "250", "1500"), (&shared, "1000", "6000")] {
+    for (plan, push, suspicion, log) in [
+        (&local, "250", "1500", "info,autumn_web::iroh=debug"),
+        (&shared, "1000", "6000", "warn,autumn_web::iroh=debug"),
+    ] {
         for member in plan.members() {
             let vars = plan.env_for(member);
             assert_eq!(env(&vars, "AUTUMN_CLUSTER__PUSH_INTERVAL_MS"), Some(push));
@@ -53,6 +56,7 @@ fn shared_cpu_paces_all_members_and_keeps_local_defaults() {
                 Some(suspicion)
             );
             assert_eq!(env(&vars, "AUTUMN_IROH__RELAY"), Some("disabled"));
+            assert_eq!(env(&vars, "AUTUMN_LOG__LEVEL"), Some(log));
         }
     }
 }

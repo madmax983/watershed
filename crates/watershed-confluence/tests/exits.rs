@@ -1,7 +1,7 @@
 //! A station process that exits on its own does not stay `starting`.
 //!
-//! The confluence runs `/bin/false` as the station binary: each station
-//! exits at once with status 1. The confluence and `/bin/false` are real
+//! The confluence runs `false` as the station binary: each station
+//! exits at once with status 1. The confluence and `false` are real
 //! processes. Dropping the basin stops the confluence.
 
 #![allow(clippy::expect_used, reason = "tests")]
@@ -17,7 +17,7 @@ const STATIONS: [&str; 6] = ["alder", "birch", "cedar", "dunlin", "elm", "fen"];
 fn a_station_that_exits_during_start_goes_dry_and_the_log_has_its_status() {
     // Regression: in CI the stations could not bind their sockets and
     // exited. The console showed them starting for ever.
-    let basin = common::Basin::start_with(Path::new("/bin/false"));
+    let basin = common::Basin::start_with(Path::new("false"));
     basin.wait_for("every station to go dry", Duration::from_secs(30), |b| {
         let report = b.report();
         STATIONS

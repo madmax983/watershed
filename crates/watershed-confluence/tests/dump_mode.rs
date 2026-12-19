@@ -42,7 +42,7 @@ fn a_route_dump_starts_no_station() {
     let child = cmd
         .env("AUTUMN_DUMP_ROUTES", "1")
         .env("WATERSHED_RUN_DIR", &run)
-        .env("WATERSHED_STATION_BIN", "/bin/false")
+        .env("WATERSHED_STATION_BIN", "false")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

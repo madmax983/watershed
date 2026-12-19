@@ -49,6 +49,13 @@ impl Pacing {
             Self::SharedCpu => (1_000, 6_000),
         }
     }
+
+    const fn log_level(self) -> &'static str {
+        match self {
+            Self::Local => LOG_LEVEL,
+            Self::SharedCpu => "warn,autumn_web::iroh=debug",
+        }
+    }
 }
 
 /// What one process is.
@@ -503,7 +510,7 @@ impl Plan {
             .map(Self::dial_addr)
             .collect();
         let mut vars = vec![
-            ("AUTUMN_LOG__LEVEL", LOG_LEVEL.to_owned()),
+            ("AUTUMN_LOG__LEVEL", self.pacing.log_level().to_owned()),
             ("AUTUMN_LOG__FORMAT", "Json".to_owned()),
             ("AUTUMN_HEALTH__DETAILED", "true".to_owned()),
             ("AUTUMN_IROH__ENABLED", "true".to_owned()),
