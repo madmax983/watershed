@@ -160,11 +160,24 @@ pub struct MapView {
     pub standby: Option<StandbyView>,
 }
 
+/// The result of polling the standby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StandbyHealth {
+    /// The first poll has not finished.
+    Checking,
+    /// The standby answered and reported this number of members.
+    Answering(usize),
+    /// The last poll missed, but the standby recently reported this number.
+    Retrying(usize),
+    /// The standby did not answer within the recent poll window.
+    Unreachable,
+}
+
 /// The standby process: a spare that can take over a station.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandbyView {
-    /// Cluster members the standby sees. `None` when it does not answer.
-    pub members: Option<usize>,
+    /// The state of the connection to the standby.
+    pub health: StandbyHealth,
     /// The station that the standby serves after a takeover.
     pub serving: Option<StationSlug>,
 }
@@ -173,20 +186,30 @@ impl StandbyView {
     /// The standby's state in words.
     #[must_use]
     pub fn words(&self) -> String {
-        match (&self.members, &self.serving) {
-            (None, _) => "not answering".to_owned(),
-            (Some(n), None) => format!("standing by; sees {n} members"),
-            (Some(n), Some(slug)) => format!("serves {slug}; sees {n} members"),
+        let message = match self.health {
+            StandbyHealth::Checking => "checking connection".to_owned(),
+            StandbyHealth::Answering(n) if self.serving.is_none() => {
+                format!("standing by; sees {n} members")
+            }
+            StandbyHealth::Answering(n) => format!("sees {n} members"),
+            StandbyHealth::Retrying(n) => format!("retrying connection; last saw {n} members"),
+            StandbyHealth::Unreachable => "not answering".to_owned(),
+        };
+        match &self.serving {
+            Some(slug) => format!("serves {slug}; {message}"),
+            None => message,
         }
     }
 
     /// The text class for the standby's state.
     #[must_use]
     pub const fn class(&self) -> &'static str {
-        match (&self.members, &self.serving) {
-            (None, _) => "state-dry",
-            (Some(_), None) => "state-flowing",
-            (Some(_), Some(_)) => "state-restoring",
+        match self.health {
+            StandbyHealth::Checking => "state-starting",
+            StandbyHealth::Retrying(_) => "state-frozen",
+            StandbyHealth::Unreachable => "state-dry",
+            StandbyHealth::Answering(_) if self.serving.is_none() => "state-flowing",
+            StandbyHealth::Answering(_) => "state-restoring",
         }
     }
 }

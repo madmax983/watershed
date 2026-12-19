@@ -85,7 +85,7 @@ fn river_map_shows_the_standby_in_words() {
     assert!(html.contains("Standby: standing by; sees 8 members"));
 
     map.standby = Some(StandbyView {
-        members: Some(8),
+        health: watershed_ui::StandbyHealth::Answering(8),
         serving: Some(basin::ids::StationSlug::new("cedar").expect("slug")),
     });
     let html = river_map(&map).into_string();
@@ -93,7 +93,7 @@ fn river_map_shows_the_standby_in_words() {
     assert!(html.contains("state-restoring"));
 
     map.standby = Some(StandbyView {
-        members: None,
+        health: watershed_ui::StandbyHealth::Unreachable,
         serving: None,
     });
     assert!(

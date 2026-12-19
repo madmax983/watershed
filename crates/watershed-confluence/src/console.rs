@@ -6,7 +6,7 @@ pub use own_origin::OwnOrigin;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use autumn_web::cluster::ClusterHandle;
 use autumn_web::http::Client;
@@ -14,12 +14,13 @@ use autumn_web::prelude::*;
 use basin::ids::StationSlug;
 use basin::lifecycle::{StationEvent, StationState};
 use basin::river::River;
+use http::{HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use watershed_station::api::{BASIN_TOTAL, DialResult};
-use watershed_ui::{MapView, StandbyView, console_page, river_map};
+use watershed_ui::{MapView, StandbyHealth, StandbyView, console_page, river_map};
 
 use crate::gauges::{self, CALL_TIMEOUT, Gauges, Membership, StationClient, StationStatus, now_ms};
-use crate::plan::{Member, Plan};
+use crate::plan::{Member, Pacing, Plan};
 use crate::supervisor::Supervisor;
 
 /// How often the console polls every station.
@@ -28,6 +29,66 @@ pub const POLL_EVERY: Duration = Duration::from_millis(500);
 pub const RAIN_MM: u32 = 5;
 /// The log text of an iroh allow-list refusal.
 pub const REFUSAL_TEXT: &str = "not on the allow-list";
+const STANDBY_RECENT_FOR: Duration = Duration::from_secs(5);
+
+/// The API reports the latest poll. The map also shows a recent answer
+/// while it retries, without claiming the standby currently answers.
+#[derive(Debug, Default)]
+struct StandbyPoll {
+    latest: Option<Membership>,
+    last_answer: Option<(Instant, usize)>,
+    checked: bool,
+}
+
+impl StandbyPoll {
+    const fn observe(&mut self, response: Option<Membership>, now: Instant) {
+        if let Some(membership) = &response {
+            self.last_answer = Some((now, membership.members));
+        }
+        self.latest = response;
+        self.checked = true;
+    }
+
+    fn health(&self, now: Instant) -> StandbyHealth {
+        match self.last_answer {
+            Some((at, members)) if now.saturating_duration_since(at) < STANDBY_RECENT_FOR => {
+                if self.latest.is_some() {
+                    StandbyHealth::Answering(members)
+                } else {
+                    StandbyHealth::Retrying(members)
+                }
+            }
+            _ if self.checked => StandbyHealth::Unreachable,
+            _ => StandbyHealth::Checking,
+        }
+    }
+}
+
+#[cfg(test)]
+mod standby_poll_tests {
+    use super::*;
+
+    #[test]
+    fn a_missed_probe_retains_only_recent_information() {
+        let now = Instant::now();
+        let mut poll = StandbyPoll::default();
+        assert_eq!(poll.health(now), StandbyHealth::Checking);
+        let answer = Membership {
+            total: 0,
+            members: 8,
+            readings: 0,
+        };
+        poll.observe(Some(answer.clone()), now);
+        assert_eq!(poll.health(now), StandbyHealth::Answering(8));
+        poll.observe(None, now + CALL_TIMEOUT);
+        assert_eq!(poll.health(now + CALL_TIMEOUT), StandbyHealth::Retrying(8));
+        assert!(poll.latest.is_none());
+        let expired = now + STANDBY_RECENT_FOR;
+        assert_eq!(poll.health(expired), StandbyHealth::Unreachable);
+        poll.observe(Some(answer), expired);
+        assert_eq!(poll.health(expired), StandbyHealth::Answering(8));
+    }
+}
 
 /// Everything the console needs. Installed as an `AppState` extension.
 #[derive(Debug)]
@@ -38,7 +99,7 @@ pub struct Console {
     pub river: River,
     /// The last poll of each station.
     pub gauges: Gauges,
-    standby: RwLock<Option<Membership>>,
+    standby: RwLock<StandbyPoll>,
 }
 
 impl Console {
@@ -50,7 +111,7 @@ impl Console {
             supervisor,
             river,
             gauges,
-            standby: RwLock::new(None),
+            standby: RwLock::new(StandbyPoll::default()),
         }
     }
 
@@ -79,6 +140,10 @@ async fn within<T>(fut: impl Future<Output = Result<T, autumn_web::wire::WireErr
 /// that never listens does not answer a poll, so without this it would
 /// stay starting.
 pub async fn poll_once(state: &AppState) {
+    poll_stations(state, true).await;
+}
+
+async fn poll_stations(state: &AppState, with_coverage: bool) {
     let Ok(console) = console(state) else {
         return;
     };
@@ -109,12 +174,15 @@ pub async fn poll_once(state: &AppState) {
     }
     if let Some(standby) = plan.member("standby").cloned() {
         let view = within(gauges::read_membership(client(state, &plan, &standby))).await;
-        *console
+        console
             .standby
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = view;
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(view, Instant::now());
     }
-    crate::drought::poll_coverage(state).await;
+    if with_coverage {
+        crate::drought::poll_coverage(state).await;
+    }
     let now = now_ms();
     while let Some(Ok((member, gauge, membership))) = tasks.join_next().await {
         let Ok(slug) = StationSlug::new(member.name) else {
@@ -126,13 +194,35 @@ pub async fn poll_once(state: &AppState) {
     }
 }
 
-/// Poll every [`POLL_EVERY`] until the process stops.
+/// Poll until the process stops, at the rate set by the basin plan.
 pub async fn poll_forever(state: AppState) {
-    let mut tick = tokio::time::interval(POLL_EVERY);
+    let Ok(console) = console(&state) else {
+        return;
+    };
+    match console.plan().pacing() {
+        Pacing::Local => poll_at(&state, POLL_EVERY, poll_once).await,
+        Pacing::SharedCpu => {
+            // Keep the gauge and standby checks independent of coverage I/O.
+            tokio::join!(
+                poll_at(&state, Duration::from_secs(1), async |state| {
+                    poll_stations(state, false).await;
+                }),
+                poll_at(
+                    &state,
+                    Duration::from_secs(2),
+                    crate::drought::poll_coverage
+                ),
+            );
+        }
+    }
+}
+
+async fn poll_at(state: &AppState, every: Duration, poll: impl AsyncFn(&AppState)) {
+    let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        poll_once(&state).await;
+        poll(state).await;
     }
 }
 
@@ -169,19 +259,18 @@ fn map_view(state: &AppState, console: &Console) -> MapView {
 
 /// The standby as the console shows it: what it sees, and what it serves.
 fn standby_view(console: &Console) -> StandbyView {
-    let members = console
+    let health = console
         .standby
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(|m| m.members);
+        .health(Instant::now());
     let serving = console
         .river
         .topo_order()
         .iter()
         .find(|slug| console.supervisor.served_by(slug) == "standby")
         .cloned();
-    StandbyView { members, serving }
+    StandbyView { health, serving }
 }
 
 fn page(title: &str, body: Markup) -> Markup {
@@ -303,21 +392,51 @@ pub async fn console_stranger(
 /// 403 from another origin; 503 before the console is installed.
 #[post("/console/rain")]
 #[public]
-pub async fn console_rain(_from: OwnOrigin, State(state): State<AppState>) -> AutumnResult<Markup> {
+pub async fn console_rain(
+    _from: OwnOrigin,
+    State(state): State<AppState>,
+) -> AutumnResult<(HeaderMap, Markup)> {
     let console = console(&state)?;
+    let headers = rain_headwaters(&state, &console, 1).await;
+    Ok((headers, river_map(&map_view(&state, &console))))
+}
+
+/// Send rain to each headwater. Report unconfirmed writes in a response
+/// header. The fragment still shows the basin after partial success.
+pub(crate) async fn rain_headwaters(state: &AppState, console: &Console, bursts: u32) -> HeaderMap {
     let plan = console.plan().clone();
-    for slug in console.river.headwaters() {
-        if let Some(member) = plan.member(&console.supervisor.served_by(slug)) {
-            let sent = within(gauges::send_rain(client(&state, &plan, member), RAIN_MM)).await;
-            if sent.is_none() {
+    let mut confirmed = false;
+    let mut missed = false;
+    for _ in 0..bursts {
+        for slug in console.river.headwaters() {
+            if let Some(member) = plan.member(&console.supervisor.served_by(slug))
+                && within(gauges::send_rain(client(state, &plan, member), RAIN_MM))
+                    .await
+                    .is_some()
+            {
+                confirmed = true;
+            } else {
+                missed = true;
                 tracing::warn!(
                     station = slug.as_str(),
-                    "console: rain did not reach the station"
+                    "console: station did not confirm rain"
                 );
             }
         }
     }
-    Ok(river_map(&map_view(&state, &console)))
+    let mut headers = HeaderMap::new();
+    if missed {
+        let warning = if confirmed {
+            "Some headwaters did not confirm the readings."
+        } else {
+            "No headwater confirmed the readings."
+        };
+        headers.insert(
+            "x-watershed-action-warning",
+            HeaderValue::from_static(warning),
+        );
+    }
+    headers
 }
 
 /// What the drill reads.
@@ -382,6 +501,7 @@ pub async fn api_basin(State(state): State<AppState>) -> AutumnResult<Json<Basin
         .standby
         .read()
         .unwrap_or_else(PoisonError::into_inner)
+        .latest
         .clone();
     Ok(Json(BasinReport {
         total,

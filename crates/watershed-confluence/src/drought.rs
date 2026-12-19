@@ -14,12 +14,13 @@ use autumn_web::wire::WireError;
 use basin::coverage::Coverage;
 use basin::ids::StationSlug;
 use basin::lifecycle::StationEvent;
+use http::HeaderMap;
 use serde::Serialize;
 use watershed_station::api::coverage_endpoint;
 use watershed_ui::{CoverageRow, StationCoverage, coverage_panel};
 
-use crate::console::{Console, OwnOrigin, RAIN_MM};
-use crate::gauges::{self, CALL_TIMEOUT, StationClient, now_ms};
+use crate::console::{Console, OwnOrigin, rain_headwaters};
+use crate::gauges::{self, CALL_TIMEOUT, now_ms};
 use crate::plan::Plan;
 
 /// Rain bursts that one press of "Make a flood" puts on each headwater.
@@ -409,26 +410,11 @@ pub async fn console_coverage(State(state): State<AppState>) -> AutumnResult<Mar
 pub async fn console_flood(
     _from: OwnOrigin,
     State(state): State<AppState>,
-) -> AutumnResult<Markup> {
+) -> AutumnResult<(HeaderMap, Markup)> {
     let console = console(&state)?;
     let drought = drought(&state)?;
-    let plan = console.supervisor.plan().clone();
-    for _ in 0..FLOOD_BURSTS {
-        for slug in console.river.headwaters() {
-            let Some(member) = serving_member(&plan, &console, slug) else {
-                continue;
-            };
-            let client = StationClient::new(plan.iroh_url(member), Client::from_state(&state));
-            let sent = tokio::time::timeout(CALL_TIMEOUT, gauges::send_rain(client, RAIN_MM)).await;
-            if !matches!(sent, Ok(Ok(_))) {
-                tracing::warn!(
-                    station = slug.as_str(),
-                    "console: flood did not reach the station"
-                );
-            }
-        }
-    }
-    Ok(coverage_panel(&panel_view(&console, &drought)))
+    let headers = rain_headwaters(&state, &console, FLOOD_BURSTS).await;
+    Ok((headers, coverage_panel(&panel_view(&console, &drought))))
 }
 
 fn station_slug(console: &Console, slug: &str) -> AutumnResult<StationSlug> {

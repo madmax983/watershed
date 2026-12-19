@@ -1,0 +1,18 @@
+app = "watershed-demo"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  WATERSHED_PACING = "shared-cpu"
+
+[[mounts]]
+  source = "basin_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"

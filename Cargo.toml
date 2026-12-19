@@ -9,6 +9,7 @@ members = [
     "crates/watershed-ridealong",
     "crates/watershed-estuary",
     "crates/watershed-headwaters",
+    "xtask",
 ]
 
 [workspace.package]

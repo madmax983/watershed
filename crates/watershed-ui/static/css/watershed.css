@@ -27,5 +27,13 @@
 .control { font: inherit; padding: 0.25rem 0.75rem; border-radius: var(--radius); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); }
 .control:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
 .control-danger { border-color: var(--danger); color: var(--danger); }
+.control[hx-post]:enabled { cursor: pointer; }
+.control[hx-post]:enabled:hover { background: var(--surface-muted); }
+.control:disabled { opacity: 0.55; }
+.control[aria-busy="true"] { cursor: progress; opacity: 1; border-color: var(--info); }
+.action-status[data-state] { position: fixed; z-index: 1; inset-inline-end: 1rem; inset-block-end: 1rem; max-inline-size: min(30rem, calc(100vw - 2rem)); box-sizing: border-box; margin: 0; padding: 0.75rem 1rem; border: 1px solid var(--border); border-inline-start: 4px solid var(--info); border-radius: var(--radius); color: var(--text); background: var(--surface); box-shadow: var(--shadow); }
+.action-status[data-state="success"] { border-inline-start-color: var(--success); }
+.action-status[data-state="error"] { border-inline-start-color: var(--danger); }
+.action-status[data-state="warning"] { border-inline-start-color: var(--warning); }
 .note-form { display: grid; gap: 0.5rem; max-width: 30rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

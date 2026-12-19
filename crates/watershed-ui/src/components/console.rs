@@ -15,6 +15,7 @@ pub fn console_page(map: &MapView) -> Markup {
                 h1 { "Watershed confluence" }
                 span class="ws-muted" { "Autumn 0.12.0 at work" }
             }
+            p id="console-action-status" class="action-status" role="status" aria-atomic="true" {}
             div id="console" hx-get="/console/map" hx-trigger="every 2s" hx-select="#map" hx-target="#map" hx-swap="outerHTML" {
                 (river_map(map))
             }

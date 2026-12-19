@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use basin::ids::StationSlug;
 use basin::river::River;
-use watershed_confluence::plan::{MemberKind, Plan, PlanError};
+use watershed_confluence::plan::{MemberKind, Pacing, Plan, PlanError};
 
 fn plan(dir: &std::path::Path) -> Plan {
     Plan::create(dir, &River::watershed()).expect("plan")
@@ -36,6 +36,25 @@ fn eight_members_and_one_stranger() {
         .count();
     assert_eq!(stations, 6);
     assert_eq!(plan.stranger().kind, MemberKind::Stranger);
+}
+
+#[test]
+fn shared_cpu_paces_all_members_and_keeps_local_defaults() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local = plan(dir.path());
+    let shared = Plan::create_with_pacing(dir.path(), &River::watershed(), Pacing::SharedCpu)
+        .expect("shared CPU plan");
+    for (plan, push, suspicion) in [(&local, "250", "1500"), (&shared, "1000", "6000")] {
+        for member in plan.members() {
+            let vars = plan.env_for(member);
+            assert_eq!(env(&vars, "AUTUMN_CLUSTER__PUSH_INTERVAL_MS"), Some(push));
+            assert_eq!(
+                env(&vars, "AUTUMN_CLUSTER__SUSPICION_TIMEOUT_MS"),
+                Some(suspicion)
+            );
+            assert_eq!(env(&vars, "AUTUMN_IROH__RELAY"), Some("disabled"));
+        }
+    }
 }
 
 #[test]

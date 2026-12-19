@@ -10,7 +10,8 @@ use maud::{Markup, html};
 
 use crate::components::{console_page, coverage_panel, gauge_card, river_map, station_document};
 use crate::views::{
-    CoverageRow, GaugeView, MapView, ReadingView, Safety, StandbyView, StationCoverage, StationView,
+    CoverageRow, GaugeView, MapView, ReadingView, Safety, StandbyHealth, StandbyView,
+    StationCoverage, StationView,
 };
 
 /// The slugs that the fixtures use.
@@ -81,7 +82,7 @@ pub fn sample_map() -> MapView {
     map.total = 1234;
     map.members = "8 members on every station".into();
     map.standby = Some(StandbyView {
-        members: Some(8),
+        health: StandbyHealth::Answering(8),
         serving: None,
     });
     map

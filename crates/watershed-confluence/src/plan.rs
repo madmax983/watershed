@@ -33,6 +33,24 @@ pub const MAX_SOCKET_PATH: usize = 107;
 /// too short for the hydro fleet's shutdown hook.
 pub const SHUTDOWN_TIMEOUT_SECS: u64 = 10;
 
+/// Timing for the same basin on different CPU budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pacing {
+    /// Local demo and drill timing.
+    Local,
+    /// Slower background traffic on a shared Fly CPU.
+    SharedCpu,
+}
+
+impl Pacing {
+    const fn cluster_ms(self) -> (u64, u64) {
+        match self {
+            Self::Local => (PUSH_INTERVAL_MS, SUSPICION_TIMEOUT_MS),
+            Self::SharedCpu => (1_000, 6_000),
+        }
+    }
+}
+
 /// What one process is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberKind {
@@ -104,6 +122,7 @@ pub enum PlanError {
 #[derive(Debug, Clone)]
 pub struct Plan {
     run_dir: PathBuf,
+    pacing: Pacing,
     secret: String,
     members: Vec<Member>,
     stranger: Member,
@@ -153,6 +172,18 @@ impl Plan {
     /// than [`MAX_SOCKET_PATH`]; the plan then makes nothing. Returns
     /// another [`PlanError`] if a directory, key or port cannot be made.
     pub fn create(run_dir: &Path, river: &River) -> Result<Self, PlanError> {
+        Self::create_with_pacing(run_dir, river, Pacing::Local)
+    }
+
+    /// Make the plan with the selected background timing.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::create`].
+    pub fn create_with_pacing(
+        run_dir: &Path,
+        river: &River,
+        pacing: Pacing,
+    ) -> Result<Self, PlanError> {
         // Every process but the confluence binds a socket.
         for name in river
             .topo_order()
@@ -207,11 +238,18 @@ impl Plan {
         Ok(Self {
             secret: cluster_secret(&keys.join("cluster.secret"))?,
             run_dir: run_dir.to_owned(),
+            pacing,
             members,
             stranger,
             operator,
             downstream,
         })
+    }
+
+    /// The background timing for this basin.
+    #[must_use]
+    pub const fn pacing(&self) -> Pacing {
+        self.pacing
     }
 
     /// The eight cluster members.
@@ -450,6 +488,7 @@ impl Plan {
     /// The `AUTUMN_*` and `WATERSHED_*` variables for one process.
     #[must_use]
     pub fn env_for(&self, member: &Member) -> Vec<(String, String)> {
+        let (push_ms, suspicion_ms) = self.pacing.cluster_ms();
         let listed = !matches!(member.kind, MemberKind::Stranger | MemberKind::Operator);
         let allowed: Vec<&str> = self
             .members
@@ -484,13 +523,10 @@ impl Plan {
             ("AUTUMN_CLUSTER__CLUSTER_NAME", "watershed".to_owned()),
             ("AUTUMN_CLUSTER__NODE_ID", member.name.clone()),
             ("AUTUMN_CLUSTER__SEED_PEERS", seeds.join(",")),
-            (
-                "AUTUMN_CLUSTER__PUSH_INTERVAL_MS",
-                PUSH_INTERVAL_MS.to_string(),
-            ),
+            ("AUTUMN_CLUSTER__PUSH_INTERVAL_MS", push_ms.to_string()),
             (
                 "AUTUMN_CLUSTER__SUSPICION_TIMEOUT_MS",
-                SUSPICION_TIMEOUT_MS.to_string(),
+                suspicion_ms.to_string(),
             ),
         ];
         if listed {
