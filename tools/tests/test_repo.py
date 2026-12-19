@@ -14,11 +14,24 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tools import contract_sweep
 from tools.drill import __main__ as runner
 from tools.drill import core
 
 VERIFY = core.ROOT / "verify.sh"
 BASH = shutil.which("bash") or "/bin/bash"
+
+
+class ContractSweepWorkspace(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cargo"), "Cargo loads the workspace snapshot")
+    def test_cargo_can_load_the_workspace_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            contract_sweep.copy_tree(Path(tmp))
+            result = subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
+                cwd=tmp, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 def verify_functions() -> set[str]:

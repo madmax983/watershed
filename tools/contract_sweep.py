@@ -83,13 +83,13 @@ def copy_tree(dest: Path) -> None:
     # workspace root, so old mtimes would reuse a stale build of a mutant.
     for name in ("Cargo.toml", "Cargo.lock", "clippy.toml"):
         shutil.copy(ROOT / name, dest / name)
-    shutil.copytree(ROOT / "contracts", dest / "contracts", copy_function=shutil.copy)
-    shutil.copytree(
-        ROOT / "crates",
-        dest / "crates",
-        ignore=shutil.ignore_patterns("target", ".watershed"),
-        copy_function=shutil.copy,
-    )
+    for name in ("contracts", "crates", "xtask"):
+        shutil.copytree(
+            ROOT / name,
+            dest / name,
+            ignore=shutil.ignore_patterns("target", ".watershed"),
+            copy_function=shutil.copy,
+        )
 
 
 def check(tree: Path, extra: list[str] | None = None) -> subprocess.CompletedProcess:
