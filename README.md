@@ -33,6 +33,8 @@ console says which station the standby serves.
 Fly Machine. The `basin_data` volume holds the station data and the edge seed.
 The shared CPU setting uses one-second cluster pushes and gauge polls.
 It reads coverage every two seconds. The console shows the result of each action.
+To fit the 1 GB volume, SQLite point-in-time recovery on Fly keeps a one-hour
+window and starts a new replica generation every five minutes.
 
 Run this command to deploy an update to the existing app.
 

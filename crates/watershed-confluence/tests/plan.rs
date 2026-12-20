@@ -62,6 +62,30 @@ fn shared_cpu_paces_all_members_and_keeps_local_defaults() {
 }
 
 #[test]
+fn shared_cpu_bounds_the_live_restore_window_for_stations_and_takeovers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local = plan(dir.path());
+    let shared = Plan::create_with_pacing(dir.path(), &River::watershed(), Pacing::SharedCpu)
+        .expect("shared CPU plan");
+    for (plan, hours, snapshot_seconds) in [(&local, None, None), (&shared, Some("1"), Some("300"))]
+    {
+        for station in plan.members().iter().filter_map(|member| member.slug()) {
+            let member = plan.member(station.as_str()).expect("station member");
+            for vars in [
+                plan.env_for(member),
+                plan.successor_env(station).expect("takeover"),
+            ] {
+                assert_eq!(env(&vars, "AUTUMN_REPLICATION__RETENTION_HOURS"), hours);
+                assert_eq!(
+                    env(&vars, "AUTUMN_REPLICATION__SNAPSHOT_INTERVAL_SECS"),
+                    snapshot_seconds
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn every_identity_is_distinct_and_has_its_own_key_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let plan = plan(dir.path());

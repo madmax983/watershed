@@ -328,7 +328,7 @@ impl Plan {
     /// the volume of process `owner`.
     fn fleet_vars(&self, slug: &StationSlug, owner: &str) -> Vec<(&'static str, String)> {
         let volume = self.volume_dir(owner);
-        vec![
+        let mut vars = vec![
             ("AUTUMN_DATABASE__URL", self.control_url(slug)),
             ("AUTUMN_DATABASE__FLEET__MODE", "tenant".to_owned()),
             (
@@ -361,7 +361,19 @@ impl Plan {
                 watershed_station::settings::HYDRO_ROOT_VAR,
                 volume.join("hydro").display().to_string(),
             ),
-        ]
+        ];
+        if self.pacing == Pacing::SharedCpu {
+            // On Fly, the SQLite WAL history shares the 1 GB basin volume.
+            // Start a fresh generation within five minutes of the retention cutoff.
+            vars.extend([
+                ("AUTUMN_REPLICATION__RETENTION_HOURS", "1".to_owned()),
+                (
+                    "AUTUMN_REPLICATION__SNAPSHOT_INTERVAL_SECS",
+                    "300".to_owned(),
+                ),
+            ]);
+        }
+        vars
     }
 
     /// The variables of the standby when it takes over station `slug`.
