@@ -46,7 +46,7 @@ fn shared_cpu_paces_all_members_and_keeps_local_defaults() {
         .expect("shared CPU plan");
     for (plan, push, suspicion, log) in [
         (&local, "250", "1500", "info,autumn_web::iroh=debug"),
-        (&shared, "1000", "6000", "warn,autumn_web::iroh=debug"),
+        (&shared, "3000", "18000", "warn,autumn_web::iroh=debug"),
     ] {
         for member in plan.members() {
             let vars = plan.env_for(member);

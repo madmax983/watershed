@@ -46,7 +46,7 @@ impl Pacing {
     const fn cluster_ms(self) -> (u64, u64) {
         match self {
             Self::Local => (PUSH_INTERVAL_MS, SUSPICION_TIMEOUT_MS),
-            Self::SharedCpu => (1_000, 6_000),
+            Self::SharedCpu => (3_000, 18_000),
         }
     }
 
