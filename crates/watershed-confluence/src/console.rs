@@ -5,8 +5,9 @@ pub mod own_origin;
 pub use own_origin::OwnOrigin;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use autumn_web::cluster::ClusterHandle;
 use autumn_web::http::Client;
@@ -30,6 +31,9 @@ pub const RAIN_MM: u32 = 5;
 /// The log text of an iroh allow-list refusal.
 pub const REFUSAL_TEXT: &str = "not on the allow-list";
 const STANDBY_RECENT_FOR: Duration = Duration::from_secs(5);
+const FLY_GAUGE_POLL: Duration = Duration::from_secs(3);
+const FLY_COVERAGE_POLL: Duration = Duration::from_secs(6);
+const FLY_STANDBY_RECENT_FOR: Duration = Duration::from_secs(15);
 
 /// The API reports the latest poll. The map also shows a recent answer
 /// while it retries, without claiming the standby currently answers.
@@ -49,9 +53,13 @@ impl StandbyPoll {
         self.checked = true;
     }
 
-    fn health(&self, now: Instant) -> StandbyHealth {
+    fn health(&self, now: Instant, pacing: Pacing) -> StandbyHealth {
+        let recent_for = match pacing {
+            Pacing::Local => STANDBY_RECENT_FOR,
+            Pacing::SharedCpu => FLY_STANDBY_RECENT_FOR,
+        };
         match self.last_answer {
-            Some((at, members)) if now.saturating_duration_since(at) < STANDBY_RECENT_FOR => {
+            Some((at, members)) if now.saturating_duration_since(at) < recent_for => {
                 if self.latest.is_some() {
                     StandbyHealth::Answering(members)
                 } else {
@@ -72,21 +80,38 @@ mod standby_poll_tests {
     fn a_missed_probe_retains_only_recent_information() {
         let now = Instant::now();
         let mut poll = StandbyPoll::default();
-        assert_eq!(poll.health(now), StandbyHealth::Checking);
+        assert_eq!(poll.health(now, Pacing::Local), StandbyHealth::Checking);
         let answer = Membership {
             total: 0,
             members: 8,
             readings: 0,
         };
         poll.observe(Some(answer.clone()), now);
-        assert_eq!(poll.health(now), StandbyHealth::Answering(8));
+        assert_eq!(poll.health(now, Pacing::Local), StandbyHealth::Answering(8));
         poll.observe(None, now + CALL_TIMEOUT);
-        assert_eq!(poll.health(now + CALL_TIMEOUT), StandbyHealth::Retrying(8));
+        assert_eq!(
+            poll.health(now + CALL_TIMEOUT, Pacing::Local),
+            StandbyHealth::Retrying(8)
+        );
         assert!(poll.latest.is_none());
         let expired = now + STANDBY_RECENT_FOR;
-        assert_eq!(poll.health(expired), StandbyHealth::Unreachable);
+        assert_eq!(
+            poll.health(expired, Pacing::Local),
+            StandbyHealth::Unreachable
+        );
+        assert_eq!(
+            poll.health(expired, Pacing::SharedCpu),
+            StandbyHealth::Retrying(8)
+        );
+        assert_eq!(
+            poll.health(now + FLY_STANDBY_RECENT_FOR, Pacing::SharedCpu),
+            StandbyHealth::Unreachable
+        );
         poll.observe(Some(answer), expired);
-        assert_eq!(poll.health(expired), StandbyHealth::Answering(8));
+        assert_eq!(
+            poll.health(expired, Pacing::Local),
+            StandbyHealth::Answering(8)
+        );
     }
 }
 
@@ -100,6 +125,7 @@ pub struct Console {
     /// The last poll of each station.
     pub gauges: Gauges,
     standby: RwLock<StandbyPoll>,
+    refusals: Mutex<RefusalLogs>,
 }
 
 impl Console {
@@ -112,6 +138,7 @@ impl Console {
             river,
             gauges,
             standby: RwLock::new(StandbyPoll::default()),
+            refusals: Mutex::default(),
         }
     }
 
@@ -204,14 +231,10 @@ pub async fn poll_forever(state: AppState) {
         Pacing::SharedCpu => {
             // Keep the gauge and standby checks independent of coverage I/O.
             tokio::join!(
-                poll_at(&state, Duration::from_secs(1), async |state| {
+                poll_at(&state, FLY_GAUGE_POLL, async |state| {
                     poll_stations(state, false).await;
                 }),
-                poll_at(
-                    &state,
-                    Duration::from_secs(2),
-                    crate::drought::poll_coverage
-                ),
+                poll_at(&state, FLY_COVERAGE_POLL, crate::drought::poll_coverage),
             );
         }
     }
@@ -263,7 +286,7 @@ fn standby_view(console: &Console) -> StandbyView {
         .standby
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .health(Instant::now());
+        .health(Instant::now(), console.plan().pacing());
     let serving = console
         .river
         .topo_order()
@@ -462,18 +485,77 @@ pub struct BasinReport {
 /// peer id, so the console counts the lines.
 #[must_use]
 pub fn count_refusals(plan: &Plan) -> BTreeMap<String, usize> {
-    let stranger = &plan.stranger().id;
-    plan.members()
-        .iter()
-        .filter_map(|m| {
-            let log = std::fs::read_to_string(plan.log_path(m)).ok()?;
-            let n = log
-                .lines()
-                .filter(|l| l.contains(REFUSAL_TEXT) && l.contains(stranger.as_str()))
-                .count();
-            Some((m.name.clone(), n))
-        })
-        .collect()
+    RefusalLogs::default().count(plan)
+}
+
+#[derive(Debug, Default)]
+struct RefusalLogs(BTreeMap<PathBuf, RefusalLog>);
+
+#[derive(Debug)]
+struct RefusalLog {
+    file_stamp: (u64, SystemTime),
+    count: usize,
+}
+
+impl RefusalLogs {
+    fn count(&mut self, plan: &Plan) -> BTreeMap<String, usize> {
+        let stranger = &plan.stranger().id;
+        plan.members()
+            .iter()
+            .filter_map(|member| {
+                let count = self.count_file(&plan.log_path(member), stranger)?;
+                Some((member.name.clone(), count))
+            })
+            .collect()
+    }
+
+    fn count_file(&mut self, path: &std::path::Path, stranger: &str) -> Option<usize> {
+        let Ok(metadata) = path.metadata() else {
+            self.0.remove(path);
+            return None;
+        };
+        let file_stamp = metadata.modified().ok().map(|time| (metadata.len(), time));
+        if let Some(cached) = self.0.get(path)
+            && Some(cached.file_stamp) == file_stamp
+        {
+            return Some(cached.count);
+        }
+        let log = std::fs::read_to_string(path).ok()?;
+        let count = log
+            .lines()
+            .filter(|line| line.contains(REFUSAL_TEXT) && line.contains(stranger))
+            .count();
+        if let Some(file_stamp) = file_stamp {
+            self.0
+                .insert(path.to_owned(), RefusalLog { file_stamp, count });
+        }
+        Some(count)
+    }
+}
+
+#[cfg(test)]
+mod refusal_log_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn recounts_a_log_after_append_and_truncation() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("alder.log");
+        let mut logs = RefusalLogs::default();
+        assert_eq!(logs.count_file(&path, "stranger"), None);
+        std::fs::write(&path, "stranger is not on the allow-list\n")?;
+        assert_eq!(logs.count_file(&path, "stranger"), Some(1));
+        assert_eq!(logs.count_file(&path, "stranger"), Some(1));
+        writeln!(
+            std::fs::OpenOptions::new().append(true).open(&path)?,
+            "stranger is not on the allow-list\nanother peer is not on the allow-list"
+        )?;
+        assert_eq!(logs.count_file(&path, "stranger"), Some(2));
+        std::fs::write(&path, "new log\n")?;
+        assert_eq!(logs.count_file(&path, "stranger"), Some(0));
+        Ok(())
+    }
 }
 
 /// The basin as JSON.
@@ -503,6 +585,16 @@ pub async fn api_basin(State(state): State<AppState>) -> AutumnResult<Json<Basin
         .unwrap_or_else(PoisonError::into_inner)
         .latest
         .clone();
+    let refusal_console = Arc::clone(&console);
+    let refusals = tokio::task::spawn_blocking(move || {
+        refusal_console
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .count(refusal_console.plan())
+    })
+    .await
+    .map_err(AutumnError::internal_server_error)?;
     Ok(Json(BasinReport {
         total,
         members,
@@ -514,7 +606,7 @@ pub async fn api_basin(State(state): State<AppState>) -> AutumnResult<Json<Basin
             .collect(),
         standby,
         stranger_running: console.supervisor.is_running("stranger").await,
-        refusals: count_refusals(console.plan()),
+        refusals,
     }))
 }
 
