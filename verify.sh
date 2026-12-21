@@ -127,6 +127,9 @@ verus() {
 
 step 1 "fmt and clippy (pedantic, nursery)" lints
 step 1 "tool self-tests" tool_tests
+if have node; then
+  step 1 "Cloudflare path routing" node --test xtask/src/cloudflare/routes.test.mjs
+fi
 step 2 "workspace tests" tests
 if have cargo-llvm-cov; then
   step 2 "basin coverage >= 85%" coverage

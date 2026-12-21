@@ -116,6 +116,18 @@ pub fn write_static_files() -> std::io::Result<std::path::PathBuf> {
 ///
 /// [`AppError::NoConfluence`] if the plan has no confluence member.
 pub fn app(supervisor: Arc<Supervisor>, edge: &edge::Edge) -> Result<AppBuilder, AppError> {
+    app_with_origin_access(supervisor, edge, edge::local::OriginAccess::default())
+}
+
+/// Build the app with an explicit reader origin access policy.
+///
+/// # Errors
+/// [`AppError::NoConfluence`] if the plan has no confluence member.
+pub fn app_with_origin_access(
+    supervisor: Arc<Supervisor>,
+    edge: &edge::Edge,
+    access: edge::local::OriginAccess,
+) -> Result<AppBuilder, AppError> {
     let plan = supervisor.plan().clone();
     let me = plan.member("confluence").ok_or(AppError::NoConfluence)?;
     let loader =
@@ -125,7 +137,10 @@ pub fn app(supervisor: Arc<Supervisor>, edge: &edge::Edge) -> Result<AppBuilder,
     let app = edge::mount(autumn_web::app(), edge);
     Ok(app
         .with_config_loader(loader)
-        .layer(axum::middleware::from_fn(edge::local::local_only))
+        .layer(axum::middleware::from_fn_with_state(
+            access,
+            edge::local::protect_origin,
+        ))
         .routes(routes![
             console::index,
             console::console_index,
