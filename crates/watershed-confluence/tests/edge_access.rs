@@ -42,6 +42,33 @@ async fn the_publish_target_needs_the_admin_token() {
         .assert_status(200);
 }
 
+#[test]
+fn public_origin_requires_the_worker_header_for_reader_routes_only() {
+    use autumn_web::reexports::axum::http::{HeaderMap, HeaderValue};
+    use watershed_confluence::edge::local::{ORIGIN_HEADER, OriginAccess};
+
+    let remote = Some(std::net::Ipv4Addr::new(192, 0, 2, 2).into());
+    let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
+    let policy = OriginAccess::locked("unit-test-worker-secret");
+    let mut headers = HeaderMap::new();
+    assert!(policy.permits("/console", &headers, local));
+    assert!(!policy.permits("/s/alder", &headers, remote));
+    headers.insert(
+        ORIGIN_HEADER,
+        HeaderValue::from_static("unit-test-worker-secret"),
+    );
+    assert!(policy.permits("/s/alder", &headers, remote));
+    assert!(policy.permits("/me/session", &headers, remote));
+    assert!(!policy.permits("/console", &headers, remote));
+    headers.insert(
+        "x-forwarded-host",
+        HeaderValue::from_static("worker.example"),
+    );
+    assert!(!policy.permits("/api/basin", &headers, local));
+    headers.append(ORIGIN_HEADER, HeaderValue::from_static("other"));
+    assert!(!policy.permits("/s/alder", &headers, remote));
+}
+
 #[tokio::test]
 async fn an_edge_with_no_admin_token_refuses_every_target() {
     let client = origin(&Edge::default());

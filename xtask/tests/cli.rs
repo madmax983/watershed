@@ -24,3 +24,14 @@ fn fly_console_rejects_an_invalid_port() -> Result<()> {
     assert!(std::str::from_utf8(&output.stderr)?.contains("--port"));
     Ok(())
 }
+
+#[test]
+fn edge_bundle_lists_its_options() -> Result<()> {
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["edge-bundle", "--help"])
+        .output()?;
+    assert!(output.status.success());
+    let help = std::str::from_utf8(&output.stdout)?;
+    assert!(help.contains("--out"));
+    Ok(())
+}

@@ -5,6 +5,8 @@
 //! and `WATERSHED_EDGE_HOSTS` (publish target hosts beside loopback, comma
 //! separated). `AUTUMN_EDGE_PUBLISH_URL` and `AUTUMN_EDGE_PUBLISH_SECRET`
 //! set a publish target at start; its host must be loopback or listed.
+//! `WATERSHED_EDGE_ORIGIN_LOCK=1` requires `WATERSHED_EDGE_ORIGIN_SECRET`
+//! for proxied reader requests.
 //! `WATERSHED_PACING=shared-cpu` slows background polls and cluster pushes.
 //! Autumn reads `AUTUMN_SERVER__PORT` and its other usual variables.
 //!
@@ -21,6 +23,7 @@ use anyhow::Context as _;
 use autumn_plugin_cloudflare::EdgePublisher;
 use basin::river::River;
 use watershed_confluence::edge::Edge;
+use watershed_confluence::edge::local::OriginAccess;
 use watershed_confluence::edge::seed::{SEED_FILE, Seed};
 use watershed_confluence::edge::target::EdgeTarget;
 use watershed_confluence::plan::{Pacing, Plan};
@@ -60,6 +63,17 @@ fn edge(run_dir: &std::path::Path) -> anyhow::Result<Edge> {
 }
 
 async fn run() -> anyhow::Result<()> {
+    let origin_access = if std::env::var("WATERSHED_EDGE_ORIGIN_LOCK").as_deref() == Ok("1") {
+        let secret = std::env::var("WATERSHED_EDGE_ORIGIN_SECRET")
+            .context("WATERSHED_EDGE_ORIGIN_LOCK requires WATERSHED_EDGE_ORIGIN_SECRET")?;
+        anyhow::ensure!(
+            secret.len() >= 32,
+            "the origin secret must be at least 32 bytes"
+        );
+        OriginAccess::locked(&secret)
+    } else {
+        OriginAccess::default()
+    };
     let run_dir = std::env::var("WATERSHED_RUN_DIR").unwrap_or_else(|_| ".watershed".to_owned());
     let run_dir = std::path::absolute(run_dir).context("run dir")?;
     let pacing = match std::env::var("WATERSHED_PACING").as_deref() {
@@ -76,7 +90,12 @@ async fn run() -> anyhow::Result<()> {
     // Start the stations in a startup hook. A one-shot mode (a route dump,
     // `autumn build`) exits before the hooks run, so it starts no station.
     let starter = Arc::clone(&supervisor);
-    let app = watershed_confluence::app(Arc::clone(&supervisor), &edge)?.on_startup(move |_| {
+    let app = watershed_confluence::app_with_origin_access(
+        Arc::clone(&supervisor),
+        &edge,
+        origin_access,
+    )?
+    .on_startup(move |_| {
         let starter = Arc::clone(&starter);
         async move {
             starter

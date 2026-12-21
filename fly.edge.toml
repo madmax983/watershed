@@ -1,0 +1,27 @@
+app = "watershed-demo"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 30
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  WATERSHED_PACING = "shared-cpu"
+  WATERSHED_EDGE_ORIGIN_LOCK = "1"
+  AUTUMN_SERVER__HOST = "0.0.0.0"
+  AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS = "127.0.0.1,localhost,watershed-demo.fly.dev"
+  AUTUMN_SESSION__SECURE = "true"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "off"
+
+[[mounts]]
+  source = "basin_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"

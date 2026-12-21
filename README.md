@@ -54,6 +54,28 @@ cargo xtask fly-console
 Open <http://127.0.0.1:3300/console>. Keep the tunnel running while you use
 the console. Press Ctrl+C to close the tunnel.
 
+### Attach the Cloudflare Worker
+
+The `workers.dev` deployment selects one Durable Object per station path
+and one for `/me/*`. Build it with Autumn CLI 0.12.0 and the Rust
+`wasm32-wasip1` target installed.
+
+```bash
+cargo xtask edge-bundle
+npx wrangler --cwd target/cloudflare-edge deploy --secrets-file /path/to/worker-secrets.json
+```
+
+Use two distinct random secrets. Match `EDGE_PUBLISH_SECRET` on the
+Worker to `AUTUMN_EDGE_PUBLISH_SECRET` on Fly. Match `EDGE_ORIGIN_SECRET`
+on the Worker to `WATERSHED_EDGE_ORIGIN_SECRET` on Fly. Stage the Fly
+secrets with `fly secrets import --stage`, including
+`AUTUMN_EDGE_PUBLISH_URL` and `WATERSHED_EDGE_HOSTS` for the deployed
+Worker. Apply them with `fly deploy --config fly.edge.toml --ha=false`.
+Use the same config on later Fly redeploys for the connected origin.
+Keep the temporary Wrangler secrets file private and remove it after use.
+The Fly ingress accepts only the Worker's reader traffic. The SSH console
+still serves controls on direct loopback.
+
 ## Access
 
 - The console, `/api/*` and the supervisor routes answer only a direct
@@ -129,9 +151,8 @@ The NAT failure in Act 2 is a stand-in. It uses the TCP transport with an
 advertise address that nothing can dial. Real NAT, relays and address lookup
 are not tested.
 
-A proposed cloud profile puts the edge on a Cloudflare Worker and the
-stations on Fly Machines. It is opt-in and not built. See
-`docs/cloud/PLAN.md` (ADR-0007).
+The opt-in Cloudflare Worker uses the single-Machine Fly basin as its
+origin. The separate-Machine plan is in `docs/cloud/PLAN.md` (ADR-0007).
 
 ## Crates
 
